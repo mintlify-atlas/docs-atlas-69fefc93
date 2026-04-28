@@ -1,0 +1,130 @@
+---
+title: "Garbage collection: reclaim stale cache records"
+description: "Remove stale fields, dangling references, and unreachable records from the normalized cache to reclaim memory and keep data consistent."
+---
+
+Over time, the normalized cache can accumulate data that is no longer useful: fields whose freshness has expired, references pointing to records that no longer exist, and records that nothing in the cache points to anymore. Garbage collection provides targeted functions to identify and remove each of these categories, keeping your cache lean and consistent.
+
+## Stale fields
+
+A field is **stale** when:
+
+- Its **received date** is older than its configured client-controlled max-age (set via `storeReceivedDate(true)` and a `MaxAgeProvider`), or
+- Its **expiration date** — derived from the server's `Cache-Control` header — has passed (set via `storeExpirationDate(true)`).
+
+See [cache expiration](/expiration) for how to configure max-ages and expiration dates.
+
+### Removing stale fields
+
+Call `ApolloStore.removeStaleFields()` to scan every field in the cache and remove those that are stale:
+
+```kotlin
+val result: RemovedFieldsAndRecords = apolloClient.apolloStore.removeStaleFields(
+    maxAgeProvider = GlobalMaxAgeProvider(1.hours),
+)
+println("Removed fields: ${result.removedFields}")
+println("Removed records: ${result.removedRecords}")
+```
+
+The function returns a `RemovedFieldsAndRecords` value containing the set of removed field keys and the set of removed record keys.
+
+If **all** fields in a record are stale, the entire record is removed rather than leaving an empty shell.
+
+<Warning>
+When a record is fully removed, any field in another record that references it becomes a **dangling reference**. Consider running `removeDanglingReferences()` afterwards.
+</Warning>
+
+You can also pass a `maxStale` duration to tolerate recently-stale data — fields are only removed when their staleness exceeds this threshold:
+
+```kotlin
+apolloClient.apolloStore.removeStaleFields(
+    maxAgeProvider = GlobalMaxAgeProvider(1.hours),
+    maxStale = 5.minutes, // tolerate up to 5 minutes of staleness
+)
+```
+
+## Dangling references
+
+A **dangling reference** is a field whose value is a reference to a cache key that does not exist in the cache.
+
+This can happen when:
+- You manually delete records with `ApolloStore.remove()`.
+- Records are deleted because all their fields are stale (see above).
+
+### Removing dangling references
+
+Call `ApolloStore.removeDanglingReferences()` to find and remove all such fields:
+
+```kotlin
+val result: RemovedFieldsAndRecords = apolloClient.apolloStore.removeDanglingReferences()
+println("Removed fields: ${result.removedFields}")
+println("Removed records: ${result.removedRecords}")
+```
+
+If all fields in a record are dangling references, the record itself is removed.
+
+<Note>
+If a field's value is a **list** and any element in the list is a dangling reference, the entire list field is removed. This can leave other records unreachable. Consider running `removeUnreachableRecords()` afterwards.
+</Note>
+
+## Unreachable records
+
+A record is **unreachable** when there is no chain of references leading from any root record (`QUERY_ROOT`, `MUTATION_ROOT`, or `SUBSCRIPTION_ROOT`) to it.
+
+This can happen when:
+- Data returned by an earlier query is no longer returned by a later query.
+- You manually wrote records with `ApolloStore.writeFragment()` that are not connected to the root.
+- You deleted a record with `ApolloStore.remove(cascade = false)`, leaving the records it referenced with no other incoming references.
+- A list field was removed because it contained dangling references.
+
+### Removing unreachable records
+
+Call `ApolloStore.removeUnreachableRecords()` to remove every record with no path from a root:
+
+```kotlin
+val removed: Set<CacheKey> = apolloClient.apolloStore.removeUnreachableRecords()
+println("Removed ${removed.size} unreachable records")
+```
+
+## Full garbage collection
+
+`ApolloStore.garbageCollect()` is a convenience function that runs all three cleanup steps in sequence — stale fields first, then dangling references, then unreachable records — in a single cache access:
+
+```kotlin
+val result: GarbageCollectResult = apolloClient.apolloStore.garbageCollect(
+    maxAgeProvider = GlobalMaxAgeProvider(1.hours),
+)
+
+println("Stale fields removed: ${result.removedStaleFields.removedFields}")
+println("Stale records removed: ${result.removedStaleFields.removedRecords}")
+println("Dangling reference fields removed: ${result.removedDanglingReferences.removedFields}")
+println("Dangling reference records removed: ${result.removedDanglingReferences.removedRecords}")
+println("Unreachable records removed: ${result.removedUnreachableRecords}")
+```
+
+`GarbageCollectResult` contains a `RemovedFieldsAndRecords` for stale fields, another for dangling references, and a `Set<CacheKey>` for unreachable records.
+
+## Scheduling periodic garbage collection
+
+Garbage collection is not run automatically. You can schedule it in your app using a coroutine launched in an appropriate scope:
+
+```kotlin
+// In your application class or a long-lived ViewModel
+val gcJob = appScope.launch {
+    while (isActive) {
+        delay(1.hours)
+        withContext(Dispatchers.IO) {
+            apolloClient.apolloStore.garbageCollect(
+                maxAgeProvider = SchemaCoordinatesMaxAgeProvider(
+                    maxAges = Cache.maxAges,
+                    defaultMaxAge = 24.hours,
+                ),
+            )
+        }
+    }
+}
+```
+
+<Tip>
+Run garbage collection on a background dispatcher (`Dispatchers.IO`) because the SQL cache implementation blocks the calling thread.
+</Tip>

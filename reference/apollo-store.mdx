@@ -1,0 +1,577 @@
+---
+title: "ApolloStore: reads, writes, and cache watching"
+description: "ApolloStore wraps CacheManager with a simplified API for cache reads and writes. Full method signatures, parameters, and removeOperation/removeFragment extension docs."
+---
+
+`ApolloStore` is a convenience wrapper around `CacheManager` that binds a `CustomScalarAdapters` instance and default `CacheHeaders` to every cache operation. Instead of passing adapters on every call, you configure them once at construction time. Most applications access the store through `ApolloClient.apolloStore`.
+
+## Thread safety
+
+All methods are `suspend` functions, but they may **block** the calling thread depending on the underlying cache implementation. The SQL cache on Android performs synchronous disk I/O. Never call these methods from the main thread; wrap them in `withContext(Dispatchers.IO)` when using the SQL backend.
+
+Changes written to the cache are **not** published automatically. Pass `publish = true` to individual write methods, or call `publish(keys)` manually after batching several writes.
+
+---
+
+## Constructor
+
+```kotlin
+ApolloStore(
+    cacheManager: CacheManager,
+    customScalarAdapters: CustomScalarAdapters,
+    cacheHeaders: CacheHeaders,
+)
+```
+
+<ParamField path="cacheManager" type="CacheManager" required>
+  The underlying `CacheManager` instance that handles all storage operations.
+</ParamField>
+
+<ParamField path="customScalarAdapters" type="CustomScalarAdapters" required>
+  Adapters used to serialize and deserialize custom scalars for all operations on this store.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" required>
+  Default cache headers applied to every operation. Per-call headers are merged on top; per-call values take precedence when the same key appears in both.
+</ParamField>
+
+---
+
+## Properties
+
+### changedKeys
+
+```kotlin
+val changedKeys: SharedFlow<Set<String>>
+```
+
+A hot `SharedFlow` that emits the set of record field keys that changed after each `publish` call. Collect this flow to react to cache mutations. The sentinel value `CacheManager.ALL_KEYS` is emitted after `clearAll()` to signal that every record has changed.
+
+---
+
+## Read methods
+
+### readOperation
+
+```kotlin
+suspend fun <D : Operation.Data> readOperation(
+    operation: Operation<D>,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+): ApolloResponse<D>
+```
+
+Reads a query, mutation, or subscription result from the cache. Missing nullable fields are returned as `null`; missing non-null fields propagate the miss upward. Any missing fields are reported in `ApolloResponse.errors`.
+
+<ParamField path="operation" type="Operation<D>" required>
+  The GraphQL operation whose shape drives cache key resolution.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ResponseField name="return" type="ApolloResponse<D>">
+  The cached response. `data` may contain `null` for missing nullable fields; errors are in `ApolloResponse.errors`.
+</ResponseField>
+
+---
+
+### readFragment
+
+```kotlin
+suspend fun <D : Fragment.Data> readFragment(
+    fragment: Fragment<D>,
+    cacheKey: CacheKey,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+): CacheManager.ReadResult<D>
+```
+
+Reads a fragment from the cache starting at `cacheKey`. Throws `CacheMissException` when required fields are absent.
+
+<ParamField path="fragment" type="Fragment<D>" required>
+  The fragment definition that describes the shape to read.
+</ParamField>
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  Root cache key from which the fragment data is read.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ResponseField name="return" type="CacheManager.ReadResult<D>">
+  Contains `data: D` and any `cacheHeaders` returned by the cache implementation.
+</ResponseField>
+
+---
+
+## Write methods
+
+### writeOperation (with data)
+
+```kotlin
+suspend fun <D : Operation.Data> writeOperation(
+    operation: Operation<D>,
+    data: D,
+    errors: List<Error>? = null,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Normalizes and stores an operation result in the cache.
+
+<ParamField path="operation" type="Operation<D>" required>
+  The operation that produced the data.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The typed operation data to normalize and store.
+</ParamField>
+
+<ParamField path="errors" type="List<Error>?" default="null">
+  Optional list of GraphQL errors associated with the response, stored alongside the data.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys to `changedKeys` so watchers are notified.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of record field keys that changed. Pass to `publish()` if `publish = false`.
+</ResponseField>
+
+---
+
+### writeOperation (with DataWithErrors)
+
+```kotlin
+suspend fun <D : Operation.Data> writeOperation(
+    operation: Operation<D>,
+    dataWithErrors: DataWithErrors,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Variant of `writeOperation` that accepts a pre-built `DataWithErrors` object, which combines data and errors in a single structure.
+
+<ParamField path="operation" type="Operation<D>" required>
+  The operation that produced the data.
+</ParamField>
+
+<ParamField path="dataWithErrors" type="DataWithErrors" required>
+  Combined data and errors representation.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of changed record field keys.
+</ResponseField>
+
+---
+
+### writeFragment
+
+```kotlin
+suspend fun <D : Fragment.Data> writeFragment(
+    fragment: Fragment<D>,
+    cacheKey: CacheKey,
+    data: D,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Normalizes and stores fragment data rooted at `cacheKey`.
+
+<ParamField path="fragment" type="Fragment<D>" required>
+  The fragment definition describing the shape to write.
+</ParamField>
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  Root cache key where the fragment data is stored.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The typed fragment data to normalize and store.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of changed record field keys.
+</ResponseField>
+
+---
+
+## Optimistic update methods
+
+Optimistic updates require passing `enableOptimisticUpdates = true` when constructing the `CacheManager`.
+
+### writeOptimisticUpdates (operation)
+
+```kotlin
+suspend fun <D : Operation.Data> writeOptimisticUpdates(
+    operation: Operation<D>,
+    data: D,
+    mutationId: Uuid,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Writes speculative operation data to the optimistic layer of the cache. The data is visible immediately but can be rolled back by calling `rollbackOptimisticUpdates`.
+
+<ParamField path="operation" type="Operation<D>" required>
+  The operation to write optimistically.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The speculative data to apply.
+</ParamField>
+
+<ParamField path="mutationId" type="Uuid" required>
+  A unique identifier for this optimistic update, used later to roll it back.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of changed record field keys.
+</ResponseField>
+
+---
+
+### writeOptimisticUpdates (fragment)
+
+```kotlin
+suspend fun <D : Fragment.Data> writeOptimisticUpdates(
+    fragment: Fragment<D>,
+    cacheKey: CacheKey,
+    data: D,
+    mutationId: Uuid,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Writes speculative fragment data to the optimistic cache layer rooted at `cacheKey`.
+
+<ParamField path="fragment" type="Fragment<D>" required>
+  The fragment to write optimistically.
+</ParamField>
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  Root cache key for the fragment.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The speculative fragment data.
+</ParamField>
+
+<ParamField path="mutationId" type="Uuid" required>
+  Unique identifier for this optimistic update.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of changed record field keys.
+</ResponseField>
+
+---
+
+### rollbackOptimisticUpdates
+
+```kotlin
+suspend fun rollbackOptimisticUpdates(
+    mutationId: Uuid,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Removes the optimistic layer identified by `mutationId`, reverting the cache to the state before those speculative writes.
+
+<ParamField path="mutationId" type="Uuid" required>
+  The identifier of the optimistic update to roll back.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, immediately publishes the changed keys after rollback.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of record field keys that changed as a result of the rollback.
+</ResponseField>
+
+---
+
+## Maintenance methods
+
+### clearAll
+
+```kotlin
+suspend fun clearAll(publish: Boolean = false): Boolean
+```
+
+Removes all records from the cache. Pass `publish = true` or call `publish(CacheManager.ALL_KEYS)` to notify watchers.
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, emits `ALL_KEYS` on `changedKeys` to notify all watchers.
+</ParamField>
+
+<ResponseField name="return" type="Boolean">
+  `true` if all records were removed successfully, `false` otherwise.
+</ResponseField>
+
+---
+
+### remove (single key)
+
+```kotlin
+suspend fun remove(cacheKey: CacheKey, cascade: Boolean = true): Boolean
+```
+
+Removes a single record from the cache.
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  The key of the record to remove.
+</ParamField>
+
+<ParamField path="cascade" type="Boolean" default="true">
+  When `true`, also removes records referenced by the removed record.
+</ParamField>
+
+<ResponseField name="return" type="Boolean">
+  `true` if the record was removed, `false` if it was not found.
+</ResponseField>
+
+---
+
+### remove (multiple keys)
+
+```kotlin
+suspend fun remove(cacheKeys: List<CacheKey>, cascade: Boolean = true): Int
+```
+
+Removes multiple records in a single batched operation. Prefer this over calling `remove(CacheKey)` in a loop for cache backends that can optimize batch deletions.
+
+<ParamField path="cacheKeys" type="List<CacheKey>" required>
+  The keys of the records to remove.
+</ParamField>
+
+<ParamField path="cascade" type="Boolean" default="true">
+  When `true`, also removes records referenced by the removed records.
+</ParamField>
+
+<ResponseField name="return" type="Int">
+  The number of records that were removed.
+</ResponseField>
+
+---
+
+### trim
+
+```kotlin
+suspend fun trim(maxSizeBytes: Long, trimFactor: Float = 0.1f): Long
+```
+
+Evicts the oldest records when the cache size exceeds `maxSizeBytes`. Currently only implemented by `SqlNormalizedCache`; other backends return `-1`.
+
+<ParamField path="maxSizeBytes" type="Long" required>
+  The size threshold in bytes above which trimming is triggered.
+</ParamField>
+
+<ParamField path="trimFactor" type="Float" default="0.1f">
+  The fraction of total records to evict when trimming. `0.1` removes the oldest 10% of records by updated date.
+</ParamField>
+
+<ResponseField name="return" type="Long">
+  The cache size in bytes after trimming, or `-1` if trimming is not supported by the underlying implementation.
+</ResponseField>
+
+---
+
+## Utility methods
+
+### normalize
+
+```kotlin
+fun <D : Executable.Data> normalize(
+    executable: Executable<D>,
+    dataWithErrors: DataWithErrors,
+    rootKey: CacheKey = CacheKey.QUERY_ROOT,
+): Map<CacheKey, Record>
+```
+
+Normalizes executable data into a flat map of `Record` objects keyed by `CacheKey`. Does not write to the cache; useful for inspecting the normalized form before writing.
+
+<ParamField path="executable" type="Executable<D>" required>
+  The operation or fragment whose field mappings drive normalization.
+</ParamField>
+
+<ParamField path="dataWithErrors" type="DataWithErrors" required>
+  The data (with optional errors) to normalize.
+</ParamField>
+
+<ParamField path="rootKey" type="CacheKey" default="CacheKey.QUERY_ROOT">
+  The cache key to use as the root of the normalized record tree.
+</ParamField>
+
+<ResponseField name="return" type="Map<CacheKey, Record>">
+  A map from `CacheKey` to the corresponding normalized `Record`.
+</ResponseField>
+
+---
+
+### publish
+
+```kotlin
+suspend fun publish(keys: Set<String>)
+```
+
+Emits `keys` on `changedKeys`, notifying all watchers. Pass `CacheManager.ALL_KEYS` to indicate every record changed, for example after `clearAll()`.
+
+<ParamField path="keys" type="Set<String>" required>
+  The set of record field keys that changed. Use `CacheManager.ALL_KEYS` to signal a full cache invalidation.
+</ParamField>
+
+---
+
+### accessCache
+
+```kotlin
+suspend fun <R> accessCache(block: suspend (NormalizedCache) -> R): R
+```
+
+Provides direct access to the underlying `NormalizedCache` for low-level read or write operations not covered by the higher-level API.
+
+<ParamField path="block" type="suspend (NormalizedCache) -> R" required>
+  A suspending lambda that receives the raw `NormalizedCache` and returns a result.
+</ParamField>
+
+<ResponseField name="return" type="R">
+  The value returned by `block`.
+</ResponseField>
+
+---
+
+### dump
+
+```kotlin
+suspend fun dump(): Map<KClass<*>, Map<CacheKey, Record>>
+```
+
+Returns all records grouped by cache class for debugging. Use `NormalizedCache.prettifyDump()` to format the output for human inspection.
+
+<ResponseField name="return" type="Map<KClass<*>, Map<CacheKey, Record>>">
+  A map from cache implementation class to the records it contains.
+</ResponseField>
+
+---
+
+### dispose
+
+```kotlin
+fun dispose()
+```
+
+Releases all resources held by the underlying cache (for example, closes the SQLite database connection). Call this when the store is no longer needed.
+
+---
+
+## Extension functions
+
+### removeOperation
+
+```kotlin
+suspend fun <D : Operation.Data> ApolloStore.removeOperation(
+    operation: Operation<D>,
+    data: D,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Removes the fields described by `operation` and `data` from the cache. Fields present in other records but not in the normalized form of `data` are kept intact. This is more selective than `clearAll()`.
+
+<ParamField path="operation" type="Operation<D>" required>
+  The operation whose normalized shape determines which fields to remove.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The data whose field paths should be removed from the cache.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, publishes the removed field keys immediately.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of field keys that were removed.
+</ResponseField>
+
+---
+
+### removeFragment
+
+```kotlin
+suspend fun <D : Fragment.Data> ApolloStore.removeFragment(
+    fragment: Fragment<D>,
+    cacheKey: CacheKey,
+    data: D,
+    cacheHeaders: CacheHeaders = CacheHeaders.NONE,
+    publish: Boolean = false,
+): Set<String>
+```
+
+Removes the fields described by `fragment` and `data` from the cache record at `cacheKey`.
+
+<ParamField path="fragment" type="Fragment<D>" required>
+  The fragment whose normalized shape determines which fields to remove.
+</ParamField>
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  Root cache key for the fragment.
+</ParamField>
+
+<ParamField path="data" type="D" required>
+  The data whose field paths should be removed.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" default="CacheHeaders.NONE">
+  Per-call headers merged on top of the store's default headers.
+</ParamField>
+
+<ParamField path="publish" type="Boolean" default="false">
+  When `true`, publishes the removed field keys immediately.
+</ParamField>
+
+<ResponseField name="return" type="Set<String>">
+  The set of field keys that were removed.
+</ResponseField>

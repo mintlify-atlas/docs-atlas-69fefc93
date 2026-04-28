@@ -1,0 +1,281 @@
+---
+title: "Normalized cache Apollo compiler plugin setup"
+description: "Configure the normalized cache plugin to generate @typePolicy cache IDs, @fieldPolicy resolvers, and the cache() extension for your ApolloClient builder."
+---
+
+The Apollo Kotlin Normalized Cache compiler plugin reads directives in your GraphQL schema and generates Kotlin code that configures the cache at build time. This includes a `Cache` object with type policies, field policies, connection types, and embedded fields, plus a `cache()` extension function on `ApolloClient.Builder` that wires them all together. This page explains how to configure the plugin and what each piece of generated code does.
+
+## Configure the plugin
+
+Add the compiler plugin to the Apollo service block in your `build.gradle.kts`. The `com.apollographql.cache.packageName` argument controls where the generated `Cache` object is placed.
+
+<Tabs>
+  <Tab title="Apollo Kotlin v4">
+    ```kotlin build.gradle.kts
+    apollo {
+      service("service") {
+        // ... your existing Apollo configuration
+
+        plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:$cacheVersion") {
+          argument("com.apollographql.cache.packageName", packageName.get())
+        }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="Apollo Kotlin v5+">
+    ```kotlin build.gradle.kts
+    apollo {
+      service("service") {
+        // ... your existing Apollo configuration
+
+        plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:$cacheVersion")
+        pluginArgument("com.apollographql.cache.packageName", packageName.get())
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+The plugin generates a single Kotlin file, `Cache.kt`, in a `.cache` sub-package of the package name you provide. For example, if `packageName` is `com.example.myapp`, the file is generated at `com.example.myapp.cache`.
+
+## Declarative cache IDs with `@typePolicy`
+
+`@typePolicy` lets you declare which fields form the unique identity of a GraphQL object type. The compiler plugin uses these declarations to generate stable cache keys and to ensure those key fields are always present in query responses.
+
+### Declaring key fields
+
+Add `@typePolicy` to a type in an extra schema file that you extend into your service:
+
+```graphql extra.graphqls
+extend type User @typePolicy(keyFields: "id")
+```
+
+For composite keys, list multiple fields separated by spaces:
+
+```graphql extra.graphqls
+extend type Product @typePolicy(keyFields: "shopId productId")
+```
+
+Key fields can also be declared on an interface. In that case, the key fields apply to all types that implement the interface, and those types are not allowed to declare their own key fields.
+
+### Generated `typePolicies`
+
+The plugin generates a `typePolicies` property in the `Cache` object that maps each type name to a `TypePolicy` instance:
+
+```kotlin
+// Generated — do not edit
+object Cache {
+  val typePolicies: Map<String, TypePolicy> = mapOf(
+      "User" to TypePolicy(
+          keyFields = listOf("id"),
+      ),
+  )
+  // ...
+}
+```
+
+This map is passed automatically to `TypePolicyCacheKeyGenerator` when you call the generated `cache()` extension. If you need lower-level control, you can pass the map directly:
+
+```kotlin
+import com.apollographql.cache.normalized.api.TypePolicyCacheKeyGenerator
+
+val apolloClient = ApolloClient.Builder()
+    .normalizedCache(
+        normalizedCacheFactory = MemoryCacheFactory(),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(Cache.typePolicies),
+        cacheResolver = DefaultCacheResolver,
+    )
+    .build()
+```
+
+### Automatic addition of key fields to selections
+
+The compiler plugin automatically adds the declared key fields and `__typename` to every operation that returns a type with a `@typePolicy`. This ensures the cache key can always be computed from the response data.
+
+For example, given the directive above, if you write:
+
+```graphql operations.graphql
+query GetUser {
+  user(id: "42") {
+    email
+    name
+  }
+}
+```
+
+The plugin rewrites the operation during compilation to:
+
+```graphql
+query GetUser {
+  user(id: "42") {
+    __typename  # Added by the compiler plugin
+    email
+    name
+    id          # Added by the compiler plugin
+  }
+}
+```
+
+`TypePolicyCacheKeyGenerator` then reads `__typename` to identify the type, looks up the key fields for that type, and produces `User:42` as the cache key for that record.
+
+### Unions and interfaces
+
+When a field returns a union or interface, the plugin adds key field fragments for every possible concrete type. Given:
+
+```graphql extra.graphqls
+extend type Book    @typePolicy(keyFields: "isbn")
+extend type Product @typePolicy(keyFields: "shopId productId")
+```
+
+And a query over a `SearchResult` union:
+
+```graphql operations.graphql
+query Search($text: String!) {
+  search(text: $text) {
+    ... on Book {
+      title
+    }
+  }
+}
+```
+
+The plugin expands it to:
+
+```graphql
+query Search($text: String!) {
+  search(text: $text) {
+    __typename         # Added by the compiler plugin
+    ... on Book {
+      title
+    }
+    ... on Book {
+      isbn             # Added by the compiler plugin
+    }
+    ... on Product {
+      shopId           # Added by the compiler plugin
+      productId        # Added by the compiler plugin
+    }
+  }
+}
+```
+
+The same expansion applies to interface fields: key fields of each implementing type are added as inline fragments.
+
+<Note>
+If key fields are declared on the interface itself rather than on concrete types, the plugin adds them once at the interface level instead of once per implementing type.
+</Note>
+
+### `CacheKey.Scope.SERVICE` vs `CacheKey.Scope.TYPE`
+
+By default, cache keys include the type name as a prefix — for example, `User:42`. This is `CacheKey.Scope.TYPE`.
+
+If every ID in your schema is globally unique across all types, you can use `CacheKey.Scope.SERVICE`. The type prefix is omitted, so the key becomes just `42`. This saves space in the cache and, crucially, enables `@fieldPolicy` to resolve cache keys for fields that return a union or interface (see below).
+
+Pass the scope when calling `cache()`:
+
+```kotlin
+.cache(
+    cacheFactory = MemoryCacheFactory(),
+    keyScope = CacheKey.Scope.SERVICE,
+)
+```
+
+## Resolving to cache keys with `@fieldPolicy`
+
+`@fieldPolicy` tells the cache how to construct a cache key for a field's return value from the field's arguments, without making a network request. It is most useful for root query fields that accept an ID argument.
+
+### Declaring field policies
+
+```graphql extra.graphqls
+extend type User  @typePolicy(keyFields: "id")
+extend type Query @fieldPolicy(forField: "user", keyArgs: "id")
+```
+
+With this declaration, when your code queries `user(id: "42")`, `FieldPolicyCacheResolver` knows to look up `User:42` in the cache directly — skipping the network entirely if the record is already there.
+
+### Generated `fieldPolicies`
+
+The plugin generates a `fieldPolicies` property alongside `typePolicies`:
+
+```kotlin
+// Generated — do not edit
+object Cache {
+  val fieldPolicies: Map<String, FieldPolicies> = mapOf(
+      "Query" to FieldPolicies(
+          fieldPolicies = mapOf(
+              "user" to FieldPolicies.FieldPolicy(
+                  keyArgs = listOf("id"),
+              ),
+          ),
+      ),
+  )
+  // ...
+}
+```
+
+### Unions and interfaces with `@fieldPolicy`
+
+When a field returns a union or interface, the concrete type is not known at the time the cache key is constructed. The type-name prefix cannot be determined, so network call avoidance does not work with `CacheKey.Scope.TYPE`.
+
+<Warning>
+If a field policy points to a union or interface return type, set `keyScope = CacheKey.Scope.SERVICE` when calling `cache()`. This omits the type prefix from all cache keys, allowing `FieldPolicyCacheResolver` to look up the record by ID alone.
+</Warning>
+
+## The generated `cache()` extension function
+
+The compiler plugin generates a `cache()` extension function on `ApolloClient.Builder` inside the `Cache` object. This is the recommended way to attach the normalized cache to your client because it automatically reads the generated policies and wires up the correct implementations.
+
+```kotlin
+fun ApolloClient.Builder.cache(
+    normalizedCacheFactory: NormalizedCacheFactory,
+    keyScope: CacheKey.Scope = CacheKey.Scope.TYPE,
+    defaultMaxAge: Duration = Duration.INFINITE,
+    enableOptimisticUpdates: Boolean = false,
+    writeToCacheAsynchronously: Boolean = false,
+): ApolloClient.Builder
+```
+
+<Note>
+The first parameter is named `normalizedCacheFactory`, not `cacheFactory`. Use named arguments when calling this function.
+</Note>
+
+Internally, `cache()` delegates to `normalizedCache()` with the following components derived from the generated properties:
+
+| Component | What it does |
+|---|---|
+| `TypePolicyCacheKeyGenerator` | Generates cache keys from `__typename` and the declared key fields in `Cache.typePolicies`. |
+| `ConnectionMetadataGenerator` | Tracks pagination cursors for types listed in `Cache.connectionTypes`. |
+| `FieldPolicyCacheResolver` | Resolves field arguments to cache keys using `Cache.fieldPolicies`. |
+| `ConnectionRecordMerger` | Merges paginated edges rather than replacing them. |
+
+### Usage
+
+```kotlin
+import com.apollographql.cache.normalized.memory.MemoryCacheFactory
+// Import the generated Cache object, e.g.:
+// import com.example.myapp.cache.Cache
+
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .cache(normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024))
+    .build()
+```
+
+Pass optional parameters to override defaults:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .cache(
+        normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024),
+        keyScope = CacheKey.Scope.SERVICE,
+        defaultMaxAge = 5.minutes,
+        writeToCacheAsynchronously = true,
+    )
+    .build()
+```
+
+<Note>
+If you need fine-grained control — for example, to supply a custom `CacheKeyGenerator` or `CacheResolver` — use `normalizedCache()` directly and pass `Cache.typePolicies` and `Cache.fieldPolicies` to the respective constructors.
+</Note>

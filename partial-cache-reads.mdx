@@ -1,0 +1,133 @@
+---
+title: "Partial cache reads: return data with errors"
+description: "Return available cache data alongside errors for missing fields or cached server errors, instead of failing the entire cache read when any field is absent."
+---
+
+GraphQL allows servers to return partial data alongside errors — a response where some fields are populated and others carry an error. The Apollo Kotlin normalized cache supports the same pattern for reads: you can configure it to return whatever data it has even when some fields are missing or carry a cached server error, rather than throwing an exception for the entire response.
+
+## Default behavior
+
+By default, any cache miss or cached server error causes the read to fail. `ApolloStore.readOperation()` (and the equivalent fetch policy) returns a response where `data` is `null` and `exception` is non-null. This is the safest default because it ensures your UI always receives complete, consistent data or nothing at all.
+
+## Enabling partial responses for server errors
+
+When the server returns an error for a field, Apollo Kotlin stores that error in the cache alongside any data that did come back. By default, reading back a cached server error behaves the same as a cache miss — the read throws.
+
+Call `serverErrorsAsException(false)` to allow the cache to return partial data when stored server errors are present:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .serverErrorsAsException(false)
+    /*...*/
+    .build()
+```
+
+With this setting, the response will have non-null `data` for fields that are available, and non-empty `errors` for fields that have cached server errors.
+
+## Enabling partial responses for cache misses
+
+Call `cacheMissesAsException(false)` to allow the cache to return partial data when fields are simply absent from the cache:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .cacheMissesAsException(false)
+    /*...*/
+    .build()
+```
+
+With this setting, missing fields produce errors in `ApolloResponse.errors` rather than an exception, and any available fields are returned in `data`.
+
+## Checking hit and staleness
+
+Use `ApolloResponse.cacheInfo` to inspect the outcome of a cache read:
+
+```kotlin
+val response = apolloClient.query(MyQuery()).execute()
+val cacheInfo = response.cacheInfo
+
+// false when any field in the response was missing from the cache
+println("Cache hit: ${cacheInfo?.isCacheHit}")
+
+// true when any field in the response is stale
+println("Stale: ${cacheInfo?.isStale}")
+```
+
+## Storing server errors in the cache
+
+By default, a server error does **not** overwrite an existing cached value for the same field. This means a subsequent read will still return the previously-cached value rather than the error.
+
+Call `errorsReplaceCachedValues(true)` to change this — server errors will replace whatever was previously stored:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .errorsReplaceCachedValues(true)
+    /*...*/
+    .build()
+```
+
+## Strategies
+
+The options above combine with fetch policies to implement different read strategies. The table below summarises common patterns:
+
+| Strategy | Configuration |
+|---|---|
+| Cache first; throw on any miss or cached error; go to network | Default behavior — no extra configuration |
+| Cache first; emit partial data for cached server errors; go to network on cache misses | `serverErrorsAsException(false)` |
+| Cache first; emit partial data for all errors; go to network on any error | `serverErrorsAsException(false)` + `cacheMissesAsException(false)` + custom interceptor |
+
+### Custom fetch policy interceptor for full partial reads
+
+The third strategy requires a custom `ApolloInterceptor` because the built-in fetch policies do not forward partial cache responses to the network based on `errors`. Here is a complete example:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .serverErrorsAsException(false)
+    .cacheMissesAsException(false)
+    .fetchPolicyInterceptor(MyCacheInterceptor)
+    .build()
+```
+
+```kotlin
+object MyCacheInterceptor : ApolloInterceptor {
+    override fun <D : Operation.Data> intercept(
+        request: ApolloRequest<D>,
+        chain: ApolloInterceptorChain,
+    ): Flow<ApolloResponse<D>> {
+        return flow {
+            // 1. Try the cache first
+            val cacheResponse = chain.proceed(
+                request = request
+                    .newBuilder()
+                    .fetchFromCache(true)
+                    .build(),
+            ).single()
+
+            // 2. Decide whether to also go to the network
+            val fetchFromNetwork = cacheResponse.exception != null ||
+                cacheResponse.errors != null && cacheResponse.errors!!.isNotEmpty()
+
+            // 3. Emit the cache response (mark it as not last if we will follow up)
+            emit(cacheResponse.newBuilder().isLast(!fetchFromNetwork).build())
+
+            // 4. If needed, fetch from the network
+            if (fetchFromNetwork) {
+                emitAll(chain.proceed(request = request))
+            }
+        }
+    }
+}
+```
+
+This interceptor:
+1. Reads from the cache, allowing partial data.
+2. Checks whether any errors were present (either an exception or `errors` in the response).
+3. Emits the partial cache response immediately so the UI can render what it has.
+4. Follows up with a network request if the cache response was incomplete.
+
+<Tip>
+Using `isLast(false)` on the cache response tells the Apollo runtime that more responses are coming, which keeps any active watchers open until the network response arrives.
+</Tip>

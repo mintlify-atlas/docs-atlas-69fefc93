@@ -1,133 +1,110 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "Apollo Kotlin Normalized Cache: GraphQL caching"
+description: "Apollo Kotlin Normalized Cache stores GraphQL responses in a normalized structure with memory and SQLite backends, pagination, TTL, garbage collection, and partial reads."
 ---
 
-## Setting up
+Apollo Kotlin Normalized Cache is the official, standalone cache library for [Apollo Kotlin](https://github.com/apollographql/apollo-kotlin). It stores GraphQL response data in a normalized, record-oriented structure so your app can read data offline, watch queries reactively, and avoid redundant network requests.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Add the cache to your project and make your first cached GraphQL query in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Compiler plugin" icon="gear" href="/compiler-plugin">
+    Configure declarative cache IDs, field policies, and pagination with the Apollo compiler plugin.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Fetch policies" icon="network-wired" href="/fetch-policies">
+    Control whether queries hit the cache, the network, or both with fine-grained fetch policies.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Pagination" icon="list" href="/pagination">
+    Merge paginated results into a single watchable list using Relay-style or custom pagination.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What's included
 
-Everything you need to create world-class documentation.
+Apollo Kotlin Normalized Cache ships as three coordinated artifacts published to Maven Central under `com.apollographql.cache`:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+| Artifact | Purpose |
+|---|---|
+| `normalized-cache` | In-memory LRU cache and core APIs |
+| `normalized-cache-sqlite` | Persistent SQLite cache for Android and KMP |
+| `normalized-cache-apollo-compiler-plugin` | Code generation for cache IDs, pagination, and expiration |
 
-## Make your content agent ready
+<Note>
+This library requires **Apollo Kotlin v4.3.0 or later**. It is the successor to `com.apollographql.apollo:apollo-normalized-cache`, which is deprecated in Apollo Kotlin v5 and will be removed in a future release.
+</Note>
 
-Make your docs work for humans and AI agents alike.
+## Key features
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
+<CardGroup cols={2}>
+  <Card title="Expiration and TTL" icon="clock" href="/expiration">
+    Store expiration dates from `Cache-Control` headers or declare max ages per type and field in your schema.
   </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
+  <Card title="Garbage collection" icon="trash" href="/garbage-collection">
+    Remove stale fields, dangling references, and unreachable records to keep the cache lean.
   </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
+  <Card title="Partial cache reads" icon="puzzle-piece" href="/partial-cache-reads">
+    Return available cached data alongside errors instead of failing on any cache miss.
   </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
+  <Card title="Cache trimming" icon="scissors" href="/trimming">
+    Automatically trim the oldest records when the SQLite cache exceeds a size threshold.
   </Card>
-</Columns>
+  <Card title="Optimistic updates" icon="bolt" href="/optimistic-updates">
+    Write speculative data to the cache before a mutation completes and roll it back on failure.
+  </Card>
+  <Card title="Custom resolvers" icon="sliders" href="/custom-resolvers">
+    Implement your own cache key generation and field resolution logic.
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Get started
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Add dependencies">
+    Add the cache artifacts to your `build.gradle.kts` file.
+
+    ```kotlin build.gradle.kts
+    dependencies {
+      implementation("com.apollographql.cache:normalized-cache:1.0.1")
+      implementation("com.apollographql.cache:normalized-cache-sqlite:1.0.1") // optional
+    }
+    ```
+  </Step>
+  <Step title="Configure the compiler plugin">
+    Add the compiler plugin to your Apollo service configuration so cache IDs and other features are generated.
+
+    ```kotlin build.gradle.kts
+    apollo {
+      service("service") {
+        plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:1.0.1") {
+          argument("com.apollographql.cache.packageName", packageName.get())
+        }
+      }
+    }
+    ```
+  </Step>
+  <Step title="Attach the cache to your client">
+    Call the generated `cache()` extension on `ApolloClient.Builder` to wire everything up.
+
+    ```kotlin
+    val apolloClient = ApolloClient.Builder()
+        .serverUrl("https://example.com/graphql")
+        .cache(normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024))
+        .build()
+    ```
+  </Step>
+  <Step title="Execute cached queries">
+    Run any query and the cache handles storage and retrieval automatically.
+
+    ```kotlin
+    val response = apolloClient
+        .query(MyQuery())
+        .fetchPolicy(FetchPolicy.CacheFirst)
+        .execute()
+    ```
+  </Step>
+</Steps>
+
+## Migration from the previous version
+
+If you're upgrading from `com.apollographql.apollo:apollo-normalized-cache`, see the [migration guide](/reference/migration-guide) for a step-by-step walkthrough of the dependency, import, and API changes.

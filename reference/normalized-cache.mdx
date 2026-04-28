@@ -1,0 +1,351 @@
+---
+title: "NormalizedCache and NormalizedCacheFactory reference"
+description: "Core storage interfaces for Apollo Kotlin normalized caching. Covers NormalizedCache, NormalizedCacheFactory, Record, CacheKey, and CacheHeaders APIs."
+---
+
+`NormalizedCache` is the storage interface that all cache backends implement. Both the in-memory and SQLite backends conform to this interface, which means you can swap backends or chain them without changing any higher-level code. `NormalizedCacheFactory` is the corresponding factory interface used to create a `NormalizedCache` instance when the `CacheManager` is initialized.
+
+---
+
+## NormalizedCache
+
+`NormalizedCache` extends `ReadOnlyNormalizedCache` and adds mutation operations (merge, remove, clear).
+
+### Read methods
+
+#### loadRecord
+
+```kotlin
+suspend fun loadRecord(key: CacheKey, cacheHeaders: CacheHeaders): Record?
+```
+
+Loads a single record by its cache key. Returns `null` on a cache miss.
+
+<ParamField path="key" type="CacheKey" required>
+  The unique key of the record to load.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" required>
+  Headers from the originating request. Implementations may use these to control behavior (for example, `MEMORY_CACHE_ONLY`).
+</ParamField>
+
+---
+
+#### loadRecords
+
+```kotlin
+suspend fun loadRecords(keys: Collection<CacheKey>, cacheHeaders: CacheHeaders): Collection<Record>
+```
+
+Loads multiple records in a single call. Backends that support batch reads should override this for efficiency. The order of returned records is not guaranteed. Missing keys are omitted from the result.
+
+<ParamField path="keys" type="Collection<CacheKey>" required>
+  The cache keys to load.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" required>
+  Request headers forwarded to the backend.
+</ParamField>
+
+---
+
+#### loadAllRecords
+
+```kotlin
+suspend fun loadAllRecords(): Flow<Record>
+```
+
+Returns a `Flow` that emits every record stored in this cache layer. In a chained cache this only returns records from the current layer, not from `nextCache`.
+
+---
+
+#### size
+
+```kotlin
+suspend fun size(): Long
+```
+
+Returns the total size of this cache layer in bytes. Returns `-1` if the backend does not track size.
+
+---
+
+#### sizeOfRecord
+
+```kotlin
+fun sizeOfRecord(record: Record): Int
+```
+
+Returns the size of a single `Record` in bytes. Returns `-1` if not supported.
+
+---
+
+### Write methods
+
+#### merge (single record)
+
+```kotlin
+suspend fun merge(
+    record: Record,
+    cacheHeaders: CacheHeaders,
+    recordMerger: RecordMerger,
+): Set<String>
+```
+
+Merges a single incoming record with any existing record that shares the same key. Returns the set of field keys that changed.
+
+<ParamField path="record" type="Record" required>
+  The incoming record to merge into the cache.
+</ParamField>
+
+<ParamField path="cacheHeaders" type="CacheHeaders" required>
+  Headers from the originating request. The `DO_NOT_STORE` header causes implementations to skip storage and return an empty set.
+</ParamField>
+
+<ParamField path="recordMerger" type="RecordMerger" required>
+  Strategy object that decides how conflicting field values are resolved.
+</ParamField>
+
+---
+
+#### merge (collection)
+
+```kotlin
+suspend fun merge(
+    records: Collection<Record>,
+    cacheHeaders: CacheHeaders,
+    recordMerger: RecordMerger,
+): Set<String>
+```
+
+Batch variant of `merge`. Backends that support bulk inserts should override this for efficiency.
+
+<ParamField path="records" type="Collection<Record>" required>
+  The records to merge.
+</ParamField>
+
+---
+
+#### clearAll
+
+```kotlin
+suspend fun clearAll()
+```
+
+Removes every record from this cache layer and any chained caches.
+
+---
+
+#### remove (single key)
+
+```kotlin
+suspend fun remove(cacheKey: CacheKey, cascade: Boolean): Boolean
+```
+
+Removes a record and optionally its referenced records. Returns `true` if at least one record was removed.
+
+<ParamField path="cacheKey" type="CacheKey" required>
+  Key of the record to remove.
+</ParamField>
+
+<ParamField path="cascade" type="Boolean" required>
+  When `true`, also removes all records referenced (directly or transitively) by the removed record.
+</ParamField>
+
+---
+
+#### remove (collection)
+
+```kotlin
+suspend fun remove(cacheKeys: Collection<CacheKey>, cascade: Boolean): Int
+```
+
+Batch removal. Returns the number of records removed.
+
+---
+
+#### trim
+
+```kotlin
+suspend fun trim(maxSizeBytes: Long, trimFactor: Float = 0.1f): Long
+```
+
+Evicts the oldest records when the cache exceeds `maxSizeBytes`. The default implementation returns `-1` (not supported). `SqlNormalizedCache` provides a full implementation.
+
+---
+
+### Utility
+
+#### dump
+
+```kotlin
+suspend fun dump(): Map<KClass<*>, Map<CacheKey, Record>>
+```
+
+Returns all records grouped by class for inspection. Format with `NormalizedCache.prettifyDump()`.
+
+#### prettifyDump (companion)
+
+```kotlin
+NormalizedCache.prettifyDump(
+    dump: Map<KClass<*>, Map<CacheKey, Record>>,
+    showMetadata: Boolean = false,
+): String
+```
+
+Formats the output of `dump()` into a human-readable string.
+
+---
+
+## NormalizedCacheFactory
+
+```kotlin
+abstract class NormalizedCacheFactory {
+    abstract fun create(): NormalizedCache
+}
+```
+
+A factory whose `create()` method is called once by the `CacheManager` during initialization. Subclass it to build a custom storage backend, or use `MemoryCacheFactory` / `SqlNormalizedCacheFactory` directly.
+
+### Chaining caches
+
+`MemoryCacheFactory` exposes a `chain()` method to connect a second factory, creating a two-tier cache:
+
+```kotlin
+val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+    .chain(SqlNormalizedCacheFactory("apollo.db"))
+```
+
+When chained, reads first check the memory layer. On a miss the record is fetched from the SQL layer and promoted to memory. Writes flow through both layers in order. Implement `nextCache` on your `NormalizedCache` to participate in this chain.
+
+---
+
+## Record
+
+`Record` is the fundamental unit of the normalized cache. Each `Record` corresponds to a single GraphQL object.
+
+```kotlin
+class Record(
+    val key: CacheKey,
+    val fields: Map<String, RecordValue>,
+    val mutationId: Uuid? = null,
+    val metadata: Map<String, Map<String, ApolloJsonElement>> = emptyMap(),
+    val sizeInBytes: Int = -1,
+)
+```
+
+<ResponseField name="key" type="CacheKey">
+  Unique identifier of this record in the cache.
+</ResponseField>
+
+<ResponseField name="fields" type="Map<String, RecordValue>">
+  The field values stored in this record. Scalar fields store their raw value. Object fields store a `CacheKey` reference to the child record. List fields store a `List` of scalars or `CacheKey` references.
+</ResponseField>
+
+<ResponseField name="mutationId" type="Uuid?">
+  Non-null for records written by an optimistic update. Used to identify which records belong to a particular optimistic layer so they can be rolled back.
+</ResponseField>
+
+<ResponseField name="metadata" type="Map<String, Map<String, ApolloJsonElement>>">
+  Arbitrary per-field metadata keyed first by field name, then by metadata key. Used to store received dates, expiration dates, and pagination cursors.
+</ResponseField>
+
+<ResponseField name="sizeInBytes" type="Int">
+  Size of the record in bytes. Set by the cache implementation for diagnostics; defaults to `-1` (unknown).
+</ResponseField>
+
+### RecordValue
+
+```kotlin
+typealias RecordValue = Any?
+```
+
+A `RecordValue` can be:
+
+- Any `ApolloJsonElement` (null, Boolean, Int, Long, Double, String, List, Map)
+- A `CacheKey` (for object references)
+- An `Error` (for stored GraphQL errors)
+
+### Record utility methods
+
+```kotlin
+fun fieldKeys(): Set<String>
+fun referencedFields(): List<CacheKey>
+fun mergeWith(newRecord: Record): Pair<Record, Set<String>>
+```
+
+- **`fieldKeys()`** — Returns the set of fully qualified field keys in the form `"CacheKey.fieldName"`.
+- **`referencedFields()`** — Recursively collects all `CacheKey` values stored in `fields`, which represent linked objects.
+- **`mergeWith()`** — Merges `newRecord` into the current record using `DefaultRecordMerger` and returns the merged record plus the set of changed keys.
+
+---
+
+## CacheKey
+
+`CacheKey` is an inline value class wrapping a `String`.
+
+```kotlin
+@JvmInline
+value class CacheKey(val key: String)
+```
+
+### Constructors
+
+```kotlin
+// From a raw string
+CacheKey("User:42")
+
+// From typename + list of values
+CacheKey("User", listOf("42"))
+
+// From typename + vararg values
+CacheKey("User", "42")
+
+// From a list of values (no typename prefix)
+CacheKey(listOf("42"))
+```
+
+### Root key constants
+
+| Constant | Value |
+|---|---|
+| `CacheKey.QUERY_ROOT` | `"QUERY_ROOT"` |
+| `CacheKey.MUTATION_ROOT` | `"MUTATION_ROOT"` |
+| `CacheKey.SUBSCRIPTION_ROOT` | `"SUBSCRIPTION_ROOT"` |
+
+Every query result is stored under `QUERY_ROOT` by default. Use `CacheKey.MUTATION_ROOT` or `CacheKey.SUBSCRIPTION_ROOT` as the `rootKey` parameter when writing results for mutations or subscriptions respectively.
+
+---
+
+## CacheHeaders
+
+`CacheHeaders` is an immutable key/value map sent with every cache operation.
+
+```kotlin
+val headers = CacheHeaders.builder()
+    .addHeader(ApolloCacheHeaders.DO_NOT_STORE, "true")
+    .build()
+```
+
+Two `CacheHeaders` instances can be combined with `+`; values from the right operand take precedence.
+
+```kotlin
+val merged = storeDefaults + perRequestHeaders
+```
+
+### ApolloCacheHeaders constants
+
+`ApolloCacheHeaders` defines the header keys that Apollo's built-in cache implementations recognize:
+
+| Constant | Value | Effect |
+|---|---|---|
+| `DO_NOT_STORE` | `"do-not-store"` | Skips writing the response to any cache layer. |
+| `MEMORY_CACHE_ONLY` | `"memory-cache-only"` | Reads and writes only the memory layer; the SQL layer is bypassed. |
+| `RECEIVED_DATE` | `"apollo-received-date"` | Stores the date (seconds since epoch) the field was received, used for staleness checks. |
+| `EXPIRATION_DATE` | `"apollo-expiration-date"` | Stores the date (seconds since epoch) after which the field is considered expired. |
+| `CURRENT_DATE` | `"apollo-current-date"` | The current wall-clock time in seconds since epoch, used during cache reads. |
+| `MAX_STALE` | `"apollo-max-stale"` | How many seconds past expiration a stale cached value is still acceptable. |
+| `STALE` | `"apollo-stale"` | Set by the cache to indicate the returned data is stale. |
+| `ERRORS_REPLACE_CACHED_VALUES` | `"apollo-errors-replace-cached-values"` | When `"true"`, field errors overwrite previously cached values for the same field. |
+| `SKIP_MERGE` | `"skip-merge"` | Bypasses the merge step; records are inserted as-is. Used internally when the memory layer has already merged and forwards to SQL. |
+| `CACHE_MISSES_AS_EXCEPTION` | `"cache-misses-as-exception"` | Causes missing cache fields to throw instead of returning `null`. |
+| `SERVER_ERRORS_AS_EXCEPTION` | `"server-errors-as-exception"` | Causes cached GraphQL errors to throw as if they were cache misses. |

@@ -1,0 +1,229 @@
+---
+title: "Cache keys: how normalized records are identified"
+description: "How Apollo Kotlin identifies cached objects. Covers TypePolicyCacheKeyGenerator, CacheKey.Scope, @typePolicy key fields, and composite multi-field cache keys."
+---
+
+When Apollo Kotlin writes a query response to the normalized cache it breaks the response tree into individual flat records, one per object. Each record is stored under a unique string identifier called a **cache key**. Normalization means that the same server object referenced from multiple queries is stored only once: any subsequent update to that record is immediately visible to all queries that reference it, regardless of which operation fetched it first.
+
+## The `CacheKey` class
+
+`CacheKey` is an inline value class wrapping a single `String`:
+
+```kotlin
+@JvmInline
+value class CacheKey(val key: String)
+```
+
+There are convenience constructors for the common pattern of a typename-prefixed key with one or more ID values:
+
+```kotlin
+// Produces "User:42"
+CacheKey("User", "42")
+
+// Produces "Product:shop1+prod99"  (multiple key fields joined with "+")
+CacheKey("Product", listOf("shop1", "prod99"))
+
+// Without type prefix (for SERVICE scope)
+CacheKey(listOf("42"))
+```
+
+### Root keys
+
+Three well-known root keys anchor the entire cache graph. Every operation's top-level fields are stored under the corresponding root:
+
+| Constant | Key string | Used for |
+|---|---|---|
+| `CacheKey.QUERY_ROOT` | `"QUERY_ROOT"` | Query operations |
+| `CacheKey.MUTATION_ROOT` | `"MUTATION_ROOT"` | Mutation operations |
+| `CacheKey.SUBSCRIPTION_ROOT` | `"SUBSCRIPTION_ROOT"` | Subscription operations |
+
+Fields like `QUERY_ROOT.user` point to the `CacheKey` of the actual `User` record, which is stored separately.
+
+## Key scope: `TYPE` vs `SERVICE`
+
+`CacheKey.Scope` controls whether the type name is included as a prefix in the generated key:
+
+| Scope | Example key | When to use |
+|---|---|---|
+| `CacheKey.Scope.TYPE` (default) | `"User:42"` | IDs are unique only within a type |
+| `CacheKey.Scope.SERVICE` | `"42"` | IDs are globally unique across the entire service |
+
+Using `SERVICE` scope saves storage space and is required for `@fieldPolicy` to work across union/interface fields (see below).
+
+Pass the scope when configuring the client:
+
+```kotlin
+ApolloClient.Builder()
+    .normalizedCache(
+        normalizedCacheFactory = cacheFactory,
+        typePolicies = Cache.typePolicies,
+        fieldPolicies = Cache.fieldPolicies,
+        // ...
+        keyScope = CacheKey.Scope.SERVICE,
+    )
+    .build()
+```
+
+## `TypePolicyCacheKeyGenerator`
+
+`TypePolicyCacheKeyGenerator` is the built-in `CacheKeyGenerator` implementation that derives cache keys from type policies declared in your schema. For each object it receives, it looks up `__typename` in the type policy map and combines the values of the declared key fields into a `CacheKey`.
+
+```kotlin
+// Produced internally for a User with id = "42" and Scope.TYPE:
+// → CacheKey("User:42")
+
+// Same user with Scope.SERVICE:
+// → CacheKey("42")
+```
+
+If no type policy exists for an object, the generator returns `null` and the object is stored embedded in its parent record (not deduplicated).
+
+### Custom generator
+
+You can implement `CacheKeyGenerator` directly for full control:
+
+```kotlin
+val cacheKeyGenerator = CacheKeyGenerator { obj, _ ->
+    val id = obj["id"] as? String ?: return@CacheKeyGenerator null
+    val type = obj["__typename"] as? String ?: return@CacheKeyGenerator null
+    CacheKey(type, id)
+}
+```
+
+## Declarative key fields with `@typePolicy`
+
+The recommended way to configure key fields is through the `@typePolicy` directive in a schema extension file:
+
+```graphql
+# extra.graphqls
+extend type User @typePolicy(keyFields: "id")
+extend type Product @typePolicy(keyFields: "shopId productId")
+extend type Book @typePolicy(keyFields: "isbn")
+```
+
+The compiler plugin reads these directives and generates a `Cache.typePolicies` map that is passed to `TypePolicyCacheKeyGenerator` automatically when you use the generated `cache()` extension:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .cache(cacheFactory = MemoryCacheFactory())
+    .build()
+```
+
+Or you can wire it manually:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .normalizedCache(
+        normalizedCacheFactory = MemoryCacheFactory(),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(Cache.typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(Cache.fieldPolicies),
+    )
+    .build()
+```
+
+## Multiple key fields
+
+When a type is declared with multiple key fields they are joined with `+` in the cache key string (with `\` escaping applied to literal `+` and `\` characters in values):
+
+```graphql
+extend type Product @typePolicy(keyFields: "shopId productId")
+```
+
+For a `Product` with `shopId = "shop1"` and `productId = "prod99"` and `Scope.TYPE` the resulting key is:
+
+```
+Product:shop1+prod99
+```
+
+## Automatic field injection by the compiler plugin
+
+The compiler plugin automatically adds key fields and `__typename` to any selection that returns a type with a type policy. You do not need to write them in your operations manually.
+
+Given the schema extension:
+
+```graphql
+extend type User @typePolicy(keyFields: "id")
+```
+
+And the operation:
+
+```graphql
+query GetUser {
+  user(id: "1") {
+    email
+    name
+  }
+}
+```
+
+The compiler rewrites the operation to:
+
+```graphql
+query GetUser {
+  user(id: "1") {
+    __typename   # injected by plugin
+    email
+    name
+    id           # injected by plugin
+  }
+}
+```
+
+This ensures `TypePolicyCacheKeyGenerator` always has the data it needs to produce a `CacheKey` at normalisation time.
+
+## Unions and interfaces
+
+For fields that return a union or interface type, the plugin must inject key fields for **all possible concrete types**, because the concrete type is not known until runtime.
+
+```graphql
+# schema.graphqls
+union SearchResult = Product | Book
+
+extend type Product @typePolicy(keyFields: "shopId productId")
+extend type Book @typePolicy(keyFields: "isbn")
+```
+
+```graphql
+query Search($text: String!) {
+  search(text: $text) {
+    ... on Book { title }
+  }
+}
+```
+
+The plugin transforms this to:
+
+```graphql
+query Search($text: String!) {
+  search(text: $text) {
+    __typename            # injected
+    ... on Book { title }
+    ... on Book { isbn }  # injected — key field for Book
+    ... on Product {
+      shopId              # injected — key fields for Product
+      productId
+    }
+  }
+}
+```
+
+<Note>
+  If key fields are defined on the interface itself rather than on each concrete type, the plugin only needs to inject them once rather than once per possible type.
+</Note>
+
+For `@fieldPolicy` resolution across union/interface fields you need `CacheKey.Scope.SERVICE`, because the concrete type is not known at read time and therefore a type-prefixed key cannot be matched. With service-scoped keys the lookup succeeds purely on the ID value.
+
+## `IdCacheKeyGenerator`
+
+As an alternative to type policies, `IdCacheKeyGenerator` looks for a conventional ID field (defaults to `"id"`) and builds a key from it:
+
+```kotlin
+// Uses "id" field by default
+val generator = IdCacheKeyGenerator()
+
+// Custom field name or multiple candidates
+val generator = IdCacheKeyGenerator("uid", "nodeId")
+```
+
+Like `TypePolicyCacheKeyGenerator`, it accepts a `keyScope` parameter.

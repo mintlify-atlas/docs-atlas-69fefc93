@@ -1,0 +1,119 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Apollo Kotlin Normalized Cache",
+  "projectDescription": "A Kotlin Multiplatform normalized cache library for Apollo Kotlin that provides memory and SQLite-backed caching, pagination support, expiration/TTL, garbage collection, and partial cache reads for GraphQL clients.",
+  "theme": "luma",
+  "primaryColor": "#3F20BA",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "compiler-plugin"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "fetch-policies",
+              "cache-keys",
+              "cache-stores"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "expiration",
+              "garbage-collection",
+              "trimming",
+              "partial-cache-reads",
+              "pagination"
+            ]
+          },
+          {
+            "group": "Advanced",
+            "pages": [
+              "optimistic-updates",
+              "custom-resolvers",
+              "performance"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "API Reference",
+            "pages": [
+              "reference/apollo-store",
+              "reference/cache-manager",
+              "reference/normalized-cache",
+              "reference/memory-cache",
+              "reference/sqlite-cache"
+            ]
+          },
+          {
+            "group": "Migration",
+            "pages": [
+              "reference/migration-guide",
+              "reference/changelog"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Memory and SQLite-backed normalized caches for Kotlin Multiplatform",
+    "Pagination support with Relay-style connections and custom configurations",
+    "Expiration (TTL) via server Cache-Control headers or client-side max-age configuration",
+    "Garbage collection to remove stale, dangling, and unreachable records",
+    "Partial cache reads returning available data alongside errors",
+    "Declarative cache IDs via @typePolicy and @fieldPolicy GraphQL directives",
+    "Fetch policies: CacheFirst, CacheOnly, NetworkOnly, NetworkFirst, CacheAndNetwork",
+    "Optimistic updates with rollback support",
+    "Apollo compiler plugin for code generation and schema-driven configuration"
+  ],
+  "publicApiSurface": [
+    "ApolloStore",
+    "CacheManager",
+    "NormalizedCache",
+    "NormalizedCacheFactory",
+    "MemoryCache / MemoryCacheFactory",
+    "SqlNormalizedCache / SqlNormalizedCacheFactory",
+    "CacheKey",
+    "CacheKeyGenerator / TypePolicyCacheKeyGenerator",
+    "CacheResolver / CacheControlCacheResolver / FieldPolicyCacheResolver",
+    "MaxAgeProvider / GlobalMaxAgeProvider / SchemaCoordinatesMaxAgeProvider",
+    "FetchPolicy (CacheFirst, CacheOnly, NetworkOnly, NetworkFirst, CacheAndNetwork)",
+    "ApolloClient.Builder.cache() [generated extension]",
+    "ApolloClient.Builder.normalizedCache()",
+    "ApolloStore.readOperation()",
+    "ApolloStore.writeOperation()",
+    "ApolloStore.readFragment()",
+    "ApolloStore.writeFragment()",
+    "ApolloStore.writeOptimisticUpdates()",
+    "ApolloStore.rollbackOptimisticUpdates()",
+    "ApolloStore.garbageCollect()",
+    "ApolloStore.removeStaleFields()",
+    "ApolloStore.removeDanglingReferences()",
+    "ApolloStore.removeUnreachableRecords()",
+    "ApolloStore.trim()",
+    "ApolloStore.clearAll()",
+    "ApolloStore.remove()",
+    "RecordMerger / DefaultRecordMerger",
+    "MetadataGenerator",
+    "Record",
+    "@typePolicy directive",
+    "@fieldPolicy directive",
+    "@cacheControl / @cacheControlField directives"
+  ]
+}

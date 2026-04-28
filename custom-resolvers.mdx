@@ -1,0 +1,309 @@
+---
+title: "Custom CacheKeyGenerator and CacheResolver guide"
+description: "Implement CacheKeyGenerator, CacheResolver, MetadataGenerator, RecordMerger, and FieldKeyGenerator to control how the normalized cache stores and resolves data."
+---
+
+The `@typePolicy` and `@fieldPolicy` schema directives cover most caching scenarios automatically, but sometimes you need programmatic control: dynamic key generation that depends on runtime data, resolution logic that reads argument values from the field context, or custom metadata that drives pagination merging. The interfaces described on this page let you hook into every stage of cache normalization and resolution.
+
+## CacheKeyGenerator
+
+`CacheKeyGenerator` is called during normalization (after a network response) for every composite object in the response tree. It returns a `CacheKey` for the object or `null` to leave the object embedded in its parent record without its own identity.
+
+```kotlin
+interface CacheKeyGenerator {
+    fun cacheKeyForObject(
+        obj: Map<String, Any?>,
+        context: CacheKeyGeneratorContext,
+    ): CacheKey?
+}
+```
+
+`CacheKeyGeneratorContext` exposes:
+
+| Property | Type | Description |
+|---|---|---|
+| `field` | `CompiledField` | The field that produced this object. Use `field.type.rawType()` to get the named type. |
+| `variables` | `Executable.Variables` | The operation variables at the time of normalization. |
+
+### Built-in implementations
+
+<AccordionGroup>
+  <Accordion title="TypePolicyCacheKeyGenerator">
+    Uses `@typePolicy` key fields from the schema. Reads `__typename` from the object and looks up the matching type policy.
+
+    ```kotlin
+    TypePolicyCacheKeyGenerator(
+        typePolicies = generatedTypePolicies,   // Map<String, TypePolicy>
+        keyScope = CacheKey.Scope.TYPE,         // or CacheKey.Scope.SERVICE
+    )
+    ```
+
+    - `CacheKey.Scope.TYPE` — keys are namespaced by concrete type name: `User:42`
+    - `CacheKey.Scope.SERVICE` — keys contain only the id value: `42` (use when ids are globally unique across the service, reduces key storage size)
+  </Accordion>
+  <Accordion title="IdCacheKeyGenerator">
+    Uses a configurable set of id field names (default `"id"`). Falls back to `null` when none of the id fields are present.
+
+    ```kotlin
+    IdCacheKeyGenerator(
+        idFields = arrayOf("id", "uid"),
+        keyScope = CacheKey.Scope.TYPE,
+    )
+    ```
+  </Accordion>
+  <Accordion title="DefaultCacheKeyGenerator">
+    Always returns `null` — every object is embedded in its parent. Use when you do not want identity-based normalization.
+  </Accordion>
+</AccordionGroup>
+
+### Custom implementation example
+
+```kotlin
+class ProjectCacheKeyGenerator : CacheKeyGenerator {
+    override fun cacheKeyForObject(
+        obj: Map<String, Any?>,
+        context: CacheKeyGeneratorContext,
+    ): CacheKey? {
+        // Use "projectId" as the key field for Project objects
+        val typeName = obj["__typename"] as? String ?: return null
+        return when (typeName) {
+            "Project" -> {
+                val projectId = obj["projectId"] as? String ?: return null
+                CacheKey(typeName, listOf(projectId))
+            }
+            else -> null
+        }
+    }
+}
+```
+
+## CacheResolver
+
+`CacheResolver` is called during cache reads for every field. It receives a `ResolverContext` and returns either a raw value that can go in a `Record`, or a `ResolvedValue` that additionally carries `CacheHeaders`.
+
+```kotlin
+interface CacheResolver {
+    fun resolveField(context: ResolverContext): Any?
+
+    class ResolvedValue(
+        val value: Any?,
+        val cacheHeaders: CacheHeaders,
+    )
+}
+```
+
+### ResolverContext fields
+
+| Property | Type | Description |
+|---|---|---|
+| `field` | `CompiledField` | The field being resolved. |
+| `variables` | `Executable.Variables` | The operation variables. |
+| `parent` | `Map<String, Any?>` | The parent record's fields. Nested objects appear as `CacheKey`. |
+| `parentKey` | `CacheKey` | The key of the parent record (useful for cache-miss messages). |
+| `parentType` | `String` | The schema type name of the parent. |
+| `cacheHeaders` | `CacheHeaders` | Headers passed to the read operation. |
+| `fieldKeyGenerator` | `FieldKeyGenerator` | The field key generator in use. |
+| `path` | `List<CompiledField>` | The full path from the operation root to the current field. |
+
+Call `context.getFieldKey()` to compute the storage key for a field using the active `FieldKeyGenerator`.
+
+### Built-in implementations
+
+<AccordionGroup>
+  <Accordion title="FieldPolicyCacheResolver">
+    Uses `@fieldPolicy` key argument mappings to synthesise a `CacheKey` from field arguments without storing the full object tree at the root. Delegates to `DefaultCacheResolver` for fields that have no policy.
+
+    ```kotlin
+    FieldPolicyCacheResolver(
+        fieldPolicies = generatedFieldPolicies,   // Map<String, FieldPolicies>
+        keyScope = CacheKey.Scope.TYPE,
+    )
+    ```
+
+    <Warning>
+    Using `CacheKey.Scope.TYPE` (the default) namespaces keys by the **schema** type, which causes cache misses for union and interface fields whose concrete type differs from the field's declared type. Use `CacheKey.Scope.SERVICE` when ids are globally unique.
+    </Warning>
+  </Accordion>
+  <Accordion title="CacheControlCacheResolver">
+    Wraps another resolver and raises a `CacheMissException` (with `stale = true`) when a field's received date is older than its configured max age, or when its server-provided expiration date has passed.
+
+    ```kotlin
+    CacheControlCacheResolver(
+        maxAgeProvider = SchemaCoordinatesMaxAgeProvider(maxAges, defaultMaxAge),
+        delegateResolver = FieldPolicyCacheResolver(fieldPolicies),
+    )
+    ```
+
+    When a field is stale but within an allowed `MAX_STALE` window, `resolveField` wraps the value in a `ResolvedValue` with a `CacheHeaders` containing `ApolloCacheHeaders.STALE = "true"`.
+  </Accordion>
+  <Accordion title="DefaultCacheResolver">
+    Looks up the field key directly in `context.parent`. Throws `CacheMissException` when the key is absent.
+  </Accordion>
+</AccordionGroup>
+
+### Custom implementation example
+
+```kotlin
+class ArgumentMappingCacheResolver : CacheResolver {
+    override fun resolveField(context: ResolverContext): Any? {
+        // Map user(id: "42") → CacheKey("User", "42") at read time
+        val id = context.field.resolveArgument("id", context.variables)?.toString()
+        if (context.field.name == "user" && id != null) {
+            return CacheKey("User", id)
+        }
+        return DefaultCacheResolver.resolveField(context)
+    }
+}
+```
+
+## CacheKeyResolver (legacy)
+
+`CacheKeyResolver` is an abstract class that simplifies the common case of resolving composite fields. Override `cacheKeyForField` for singular objects and `listOfCacheKeysForField` for lists. Scalar fields are automatically delegated to `DefaultCacheResolver`.
+
+```kotlin
+abstract class CacheKeyResolver : CacheResolver {
+    abstract fun cacheKeyForField(context: ResolverContext): CacheKey?
+    open fun listOfCacheKeysForField(context: ResolverContext): List<CacheKey?>? = null
+}
+```
+
+```kotlin
+object MyLegacyCacheKeyResolver : CacheKeyResolver() {
+    override fun cacheKeyForField(context: ResolverContext): CacheKey? {
+        val id = context.field.resolveArgument("id", context.variables)?.toString()
+            ?: return null
+        return CacheKey(context.field.type.rawType().name, id)
+    }
+}
+```
+
+<Note>
+For new code, prefer implementing `CacheResolver` directly or using `FieldPolicyCacheResolver`. `CacheKeyResolver` only handles one level of list nesting and does not support returning `ResolvedValue` with metadata.
+</Note>
+
+## MetadataGenerator
+
+`MetadataGenerator` is called during normalization for every field value. It returns a `Map<String, ApolloJsonElement>` of metadata that is stored alongside the field in the record and made available to `RecordMerger` and `CacheResolver` at read time.
+
+```kotlin
+interface MetadataGenerator {
+    fun metadataForObject(
+        obj: ApolloJsonElement,
+        context: MetadataGeneratorContext,
+    ): Map<String, ApolloJsonElement>
+}
+```
+
+`MetadataGeneratorContext` provides:
+
+- `field: CompiledField` — the field whose value is being processed.
+- `variables: Executable.Variables` — the current operation variables.
+- `argumentValue(name)` — convenience to look up a single argument value.
+- `allArgumentValues()` — all non-pagination argument values.
+
+The built-in `ConnectionMetadataGenerator` stores `startCursor`, `endCursor`, `before`, and `after` for Relay connection types so that `ConnectionRecordMerger` can correctly append or prepend pages.
+
+```kotlin
+ConnectionMetadataGenerator(connectionTypes = setOf("UserConnection", "PostConnection"))
+```
+
+Use `EmptyMetadataGenerator` (the default) when you do not need field-level metadata.
+
+## RecordMerger
+
+`RecordMerger` controls how an incoming `Record` from the network is merged with the existing record in the cache.
+
+```kotlin
+interface RecordMerger {
+    fun merge(context: RecordMergerContext): Pair<Record, Set<String>>
+}
+
+class RecordMergerContext(
+    val existing: Record,
+    val incoming: Record,
+    val cacheHeaders: CacheHeaders,
+)
+```
+
+`merge` returns the merged record and the set of field keys that changed (used to notify watchers).
+
+### Built-in implementations
+
+| Merger | Behaviour |
+|---|---|
+| `DefaultRecordMerger` | Replaces each field in the existing record with the incoming value. Errors do not replace cached values unless `ApolloCacheHeaders.ERRORS_REPLACE_CACHED_VALUES` is set. |
+| `ConnectionRecordMerger` | Appends or prepends Relay connection pages, updating `edges`, `nodes`, and `pageInfo`. Uses metadata from `ConnectionMetadataGenerator`. |
+
+### Custom field-level merging with FieldRecordMerger
+
+`FieldRecordMerger` is a convenience class that delegates to a `FieldMerger` interface, letting you focus on per-field logic without re-implementing record-level bookkeeping.
+
+```kotlin
+val myMerger = FieldRecordMerger(object : FieldRecordMerger.FieldMerger {
+    override fun mergeFields(
+        existing: FieldRecordMerger.FieldInfo,
+        incoming: FieldRecordMerger.FieldInfo,
+    ): FieldRecordMerger.FieldInfo {
+        // Append incoming list items to the existing list
+        val existingList = existing.value as? List<*> ?: return incoming
+        val incomingList = incoming.value as? List<*> ?: return incoming
+        return FieldRecordMerger.FieldInfo(
+            value = existingList + incomingList,
+            metadata = existing.metadata + incoming.metadata,
+        )
+    }
+})
+```
+
+## FieldKeyGenerator
+
+`FieldKeyGenerator` determines the storage key for a field within its parent record. By default, a field is stored as `fieldName({"argName":"argValue",...})`. Override this when you want to omit pagination arguments so that consecutive pages share the same key and can be merged by `RecordMerger`.
+
+```kotlin
+interface FieldKeyGenerator {
+    fun getFieldKey(context: FieldKeyContext): String
+}
+
+class FieldKeyContext(
+    val parentType: String,
+    val field: CompiledField,
+    val variables: Executable.Variables,
+)
+```
+
+The built-in `ConnectionFieldKeyGenerator` strips `first`, `last`, `before`, and `after` from Relay connection fields so that pages accumulate under a single key.
+
+```kotlin
+ConnectionFieldKeyGenerator(connectionTypes = setOf("UserConnection"))
+```
+
+## Wiring custom implementations
+
+Pass custom implementations to `normalizedCache()` on `ApolloClient.Builder` or to the `CacheManager` constructor. All parameters are optional and fall back to their defaults.
+
+```kotlin
+ApolloClient.Builder()
+    .normalizedCache(
+        normalizedCacheFactory = SqlNormalizedCacheFactory("apollo.db"),
+        cacheKeyGenerator = MyCustomCacheKeyGenerator(),
+        cacheResolver = MyCustomCacheResolver(),
+        metadataGenerator = MyCustomMetadataGenerator(),
+        recordMerger = MyCustomRecordMerger(),
+        fieldKeyGenerator = MyCustomFieldKeyGenerator(),
+        enableOptimisticUpdates = false,
+    )
+    .build()
+```
+
+Or build a `CacheManager` directly for use without an `ApolloClient`:
+
+```kotlin
+val cacheManager = CacheManager(
+    normalizedCacheFactory = MemoryCacheFactory(),
+    cacheKeyGenerator = MyCustomCacheKeyGenerator(),
+    cacheResolver = MyCustomCacheResolver(),
+    metadataGenerator = EmptyMetadataGenerator,
+    recordMerger = DefaultRecordMerger,
+    fieldKeyGenerator = DefaultFieldKeyGenerator,
+)
+```

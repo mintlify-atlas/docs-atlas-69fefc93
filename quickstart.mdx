@@ -1,81 +1,178 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Quickstart: set up Apollo Kotlin Normalized Cache"
+description: "Add a normalized cache to your Apollo Kotlin project in minutes — with memory and SQLite backends, declarative cache IDs, and reactive query watching."
 ---
 
-## Get started in three steps
+Apollo Kotlin Normalized Cache is a standalone library that stores GraphQL response data in a normalized, record-oriented structure. This lets your app serve data from the cache immediately, avoid redundant network calls, and watch queries for live updates as the cache changes. This guide walks you through adding the library to your project and executing your first cached query.
 
-Get your documentation site running locally and make your first customization.
+<Note>
+The library requires **Apollo Kotlin v4.3.0 or later**. It replaces the `com.apollographql.apollo:apollo-normalized-cache` artifact, which is deprecated in Apollo Kotlin v5.
+</Note>
 
-### Step 1: Set up your local environment
+<Steps>
+  <Step title="Add dependencies">
+    Add the cache artifacts to your `build.gradle.kts` file. Use the memory cache for fast, in-process storage, or add the SQLite cache for persistence across app restarts. Both can be chained together so the memory cache acts as a read-through layer in front of SQLite.
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+    ```kotlin build.gradle.kts
+    dependencies {
+      // In-memory LRU cache (required)
+      implementation("com.apollographql.cache:normalized-cache:$cacheVersion")
 
-### Step 2: Deploy your changes
+      // Persistent SQLite cache (optional, Android and KMP)
+      implementation("com.apollographql.cache:normalized-cache-sqlite:$cacheVersion")
+    }
+    ```
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+    Replace `$cacheVersion` with the latest version published to Maven Central under the `com.apollographql.cache` namespace.
+  </Step>
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+  <Step title="Configure the compiler plugin">
+    The compiler plugin generates the `Cache` object that wires cache IDs, field policies, and pagination into your `ApolloClient`. Add it to the Apollo service block in your `build.gradle.kts`.
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+    <Tabs>
+      <Tab title="Apollo Kotlin v4">
+        ```kotlin build.gradle.kts
+        apollo {
+          service("service") {
+            // ... your existing Apollo configuration
 
-### Step 3: Go live
+            plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:$cacheVersion") {
+              argument("com.apollographql.cache.packageName", packageName.get())
+            }
+          }
+        }
+        ```
+      </Tab>
+      <Tab title="Apollo Kotlin v5+">
+        ```kotlin build.gradle.kts
+        apollo {
+          service("service") {
+            // ... your existing Apollo configuration
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+            plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:$cacheVersion")
+            pluginArgument("com.apollographql.cache.packageName", packageName.get())
+          }
+        }
+        ```
+      </Tab>
+    </Tabs>
+
+    The `com.apollographql.cache.packageName` argument tells the plugin where to generate the `Cache` object. It must match the `packageName` configured for your Apollo service.
+  </Step>
+
+  <Step title="Declare cache IDs in your schema">
+    To give objects stable cache keys, extend your types with `@typePolicy` in an extra schema file. The compiler plugin reads these directives and automatically adds the declared key fields — along with `__typename` — to every query that returns those types.
+
+    ```graphql extra.graphqls
+    extend type User @typePolicy(keyFields: "id")
+    ```
+
+    With this directive in place, a `User` with `id: "42"` is stored under the cache key `User:42`, and any query that already has that record in cache can skip the network entirely.
+
+    <Tip>
+    If IDs are unique across your entire service (not just per type), pass `keyScope = CacheKey.Scope.SERVICE` to the `cache()` extension in the next step. The key becomes `42` instead of `User:42`, saving space in the cache.
+    </Tip>
+  </Step>
+
+  <Step title="Build an ApolloClient with the cache">
+    Call the generated `cache()` extension on `ApolloClient.Builder`. It configures the `CacheKeyGenerator`, `MetadataGenerator`, `CacheResolver`, and `RecordMerger` automatically based on the directives declared in your schema.
+
+    ```kotlin
+    import com.apollographql.apollo.ApolloClient
+    import com.apollographql.cache.normalized.memory.MemoryCacheFactory
+    // Import the generated Cache object from your service package, e.g.:
+    // import com.example.myapp.cache.Cache
+
+    val apolloClient = ApolloClient.Builder()
+        .serverUrl("https://example.com/graphql")
+        .cache(normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024))
+        .build()
+    ```
+
+    To chain a memory cache in front of a SQLite cache for persistence, pass a chained factory:
+
+    ```kotlin
+    import com.apollographql.cache.normalized.sql.SqlNormalizedCacheFactory
+
+    val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+        .chain(SqlNormalizedCacheFactory("apollo.db"))
+
+    val apolloClient = ApolloClient.Builder()
+        .serverUrl("https://example.com/graphql")
+        .cache(normalizedCacheFactory = cacheFactory)
+        .build()
+    ```
+
+    The `cache()` function also accepts optional parameters:
+
+    | Parameter | Default | Description |
+    |---|---|---|
+    | `keyScope` | `CacheKey.Scope.TYPE` | Whether cache keys include the type name prefix. |
+    | `defaultMaxAge` | `Duration.INFINITE` | How long records are considered fresh when no `@cacheControl` is set. |
+    | `enableOptimisticUpdates` | `false` | Write speculative data before mutations complete. |
+    | `writeToCacheAsynchronously` | `false` | Write to cache after emitting the response, for faster UI updates. |
+  </Step>
+
+  <Step title="Execute a cached query">
+    Use `fetchPolicy()` to control whether the cache, the network, or both are used to resolve a query.
+
+    ```kotlin
+    import com.apollographql.cache.normalized.fetchPolicy
+    import com.apollographql.cache.normalized.FetchPolicy
+
+    val response = apolloClient
+        .query(UserQuery(id = "42"))
+        .fetchPolicy(FetchPolicy.CacheFirst)
+        .execute()
+    ```
+
+    The available fetch policies are:
+
+    | Policy | Behavior |
+    |---|---|
+    | `CacheFirst` | Return the cached response if available; fall back to the network on a cache miss. This is the default. |
+    | `CacheOnly` | Return the cached response only; throw on a cache miss. |
+    | `NetworkFirst` | Fetch from the network; fall back to the cache on a network error. |
+    | `NetworkOnly` | Always fetch from the network; never read from or write to the cache. |
+    | `CacheAndNetwork` | Emit the cached response first, then emit the network response. Use only with `toFlow()` or `watch()`. |
+  </Step>
+
+  <Step title="Watch a query reactively">
+    Call `watch()` on an `ApolloCall` to get a `Flow` that emits whenever the underlying cache records change. The initial response is fetched according to the configured `fetchPolicy` (default: `CacheFirst`), and subsequent re-fetches use the `refetchPolicy` (default: `CacheOnly`).
+
+    ```kotlin
+    import com.apollographql.cache.normalized.watch
+    import kotlinx.coroutines.flow.collect
+
+    apolloClient
+        .query(UserQuery(id = "42"))
+        .watch()
+        .collect { response ->
+            // Called once for the initial response, then again each time
+            // the relevant cache records are updated.
+            println(response.data?.user?.name)
+        }
+    ```
+
+    <Note>
+    When you update the cache manually through `ApolloStore`, call `ApolloStore.publish()` to notify active watchers.
+    </Note>
+  </Step>
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Compiler plugin" icon="gear" href="/compiler-plugin">
+    Learn how `@typePolicy`, `@fieldPolicy`, and the generated `cache()` extension work in detail.
+  </Card>
+  <Card title="Fetch policies" icon="network-wired" href="/fetch-policies">
+    Fine-tune how queries interact with the cache and network.
+  </Card>
+  <Card title="Pagination" icon="list" href="/pagination">
+    Merge paginated results into a single watchable list.
+  </Card>
+  <Card title="Expiration" icon="clock" href="/expiration">
+    Declare max ages per type or field, or read them from `Cache-Control` headers.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

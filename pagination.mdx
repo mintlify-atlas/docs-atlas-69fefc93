@@ -1,0 +1,303 @@
+---
+title: "Pagination support with the normalized cache"
+description: "Merge paginated results into one cache field and watch a single query for the full list. Covers Relay-style, custom field-key, and manual ApolloStore pagination."
+---
+
+Pagination is straightforward with a REST cache that stores responses by URL, but a normalized cache stores objects by identity. When you fetch page 2 of a list, the new records are stored alongside page 1's records — but the field on `QUERY_ROOT` that pointed to page 1 is now overwritten with page 2. To watch a single query for the whole list, the pages need to be **merged into one field**.
+
+## The problem
+
+Consider a paginated query:
+
+```graphql
+query UsersPage($page: Int!) {
+    usersPage(groupId: 2, page: $page) {
+        id
+        name
+    }
+}
+```
+
+After fetching pages 1 and 2, the normalized cache contains two separate root fields:
+
+| Cache key | Record |
+|---|---|
+| `QUERY_ROOT` | `usersPage(groupId:2, page:1): [ref(user:1), ref(user:2)]` |
+| `QUERY_ROOT` | `usersPage(groupId:2, page:2): [ref(user:3), ref(user:4)]` |
+| `user:1` | `id: 1, name: John Smith` |
+| `user:2` | `id: 2, name: Jane Doe` |
+| `user:3` | `id: 3, name: Peter Parker` |
+| `user:4` | `id: 4, name: Bruce Wayne` |
+
+There is no single query you can watch to observe all four users at once. You would need to watch each page query separately and reconcile the results — which is brittle.
+
+The solution is to merge all pages into a single field so you can watch one query for the entire list.
+
+## Three approaches
+
+<CardGroup cols={3}>
+  <Card title="Relay-style" icon="link">
+    Your schema uses `Connection` / `Edge` types. Built-in support with the `@connection` directive.
+  </Card>
+  <Card title="Custom pagination" icon="sliders">
+    Offset, cursor, or page-number based. Requires a custom `FieldKeyGenerator` and `RecordMerger`.
+  </Card>
+  <Card title="Manual" icon="pen-to-square">
+    Full control via `ApolloStore` read/write APIs. Works with any pagination style.
+  </Card>
+</CardGroup>
+
+## Relay-style pagination
+
+[Relay-style pagination](https://relay.dev/graphql/connections.htm) models paginated fields as `Connection` types containing `Edge` objects:
+
+```graphql
+type Query {
+    usersConnection(
+        first: Int = 10,
+        after: String = null,
+        last: Int = null,
+        before: String = null,
+    ): UserConnection!
+}
+
+type UserConnection {
+    pageInfo: PageInfo!
+    edges: [UserEdge!]!
+}
+
+type PageInfo {
+    hasNextPage: Boolean!
+    hasPreviousPage: Boolean!
+    startCursor: String
+    endCursor: String
+}
+
+type UserEdge {
+    cursor: String!
+    node: User!
+}
+
+type User {
+    id: ID!
+    name: String!
+}
+```
+
+The library has built-in support for this pattern. Annotate your `Connection` type with `@connection`:
+
+```graphql
+# Import the directive
+extend schema @link(
+    url: "https://specs.apollo.dev/cache/v0.3",
+    import: ["@connection"]
+)
+
+# Mark the connection type
+extend type UserConnection @connection
+```
+
+Then configure the client using the generated `cache()` extension:
+
+```kotlin
+val client = ApolloClient.Builder()
+    // ...
+    .cache(cacheFactory)
+    .build()
+```
+
+Now fetch pages by executing `UsersConnectionQuery` with different cursor arguments. Every page is automatically merged into the same `usersConnection` field. Watch the query (with any cursor value) to observe the growing list:
+
+```kotlin
+client.query(UsersConnectionQuery(first = 10, after = null))
+    .watch()
+    .collect { response ->
+        // response.data contains the full merged list
+    }
+```
+
+<Note>
+For the merge to work correctly, each `node` inside the `Edge` type must have unique key fields configured via `@typePolicy`. This lets the cache identify and deduplicate individual objects across pages.
+</Note>
+
+## Custom pagination styles
+
+If your schema uses offset, page-number, or custom cursor pagination, you need to configure two things: how the field key is computed, and how incoming pages are merged with the existing list.
+
+### Step 1: Omit pagination arguments from the field key
+
+By default, `usersPage(groupId:2, page:1)` and `usersPage(groupId:2, page:2)` are stored as two separate fields because `page` is part of the key. Use a custom `FieldKeyGenerator` to omit the pagination argument:
+
+```kotlin
+object MyFieldKeyGenerator : FieldKeyGenerator {
+    override fun getFieldKey(context: FieldKeyContext): String {
+        return if (context.parentType == "Query" && context.field.name == "usersPage") {
+            context.field.newBuilder()
+                .arguments(
+                    context.field.arguments.filter { argument ->
+                        argument.definition.name != "page" // omit `page` from the key
+                    }
+                )
+                .build()
+                .nameWithArguments(context.variables)
+        } else {
+            DefaultFieldKeyGenerator.getFieldKey(context)
+        }
+    }
+}
+
+val client = ApolloClient.Builder()
+    // ...
+    .normalizedCache(
+        normalizedCacheFactory = cacheFactory,
+        fieldKeyGenerator = MyFieldKeyGenerator,
+    )
+    .build()
+```
+
+After this change, both pages map to the same field key — `usersPage(groupId:2)`. However, the default merge strategy still **overwrites** the existing list with the incoming one.
+
+### Step 2: Merge incoming pages with the existing list
+
+Supply a `RecordMerger` that appends incoming items instead of overwriting:
+
+```kotlin
+object MyFieldMerger : FieldRecordMerger.FieldMerger {
+    override fun mergeFields(
+        existing: FieldRecordMerger.FieldInfo,
+        incoming: FieldRecordMerger.FieldInfo,
+    ): FieldRecordMerger.FieldInfo {
+        val existingList = existing.value as List<*>
+        val incomingList = incoming.value as List<*>
+        return FieldRecordMerger.FieldInfo(
+            value = existingList + incomingList,
+            metadata = emptyMap(),
+        )
+    }
+}
+
+val client = ApolloClient.Builder()
+    // ...
+    .normalizedCache(
+        normalizedCacheFactory = cacheFactory,
+        fieldKeyGenerator = MyFieldKeyGenerator,
+        recordMerger = FieldRecordMerger(MyFieldMerger),
+    )
+    .build()
+```
+
+After fetching page 2, the cache now holds one merged field:
+
+| Cache key | Record |
+|---|---|
+| `QUERY_ROOT` | `usersPage(groupId:2): [ref(user:1), ref(user:2), ref(user:3), ref(user:4)]` |
+
+### Advanced: metadata for positional merging
+
+The simple appending strategy above always appends to the end. For bidirectional pagination (prepend, append, or reset), you need to know where the incoming page belongs relative to the existing list. Store cursor information as **field metadata** using a `MetadataGenerator`:
+
+```kotlin
+class ConnectionMetadataGenerator : MetadataGenerator {
+    @Suppress("UNCHECKED_CAST")
+    override fun metadataForObject(
+        obj: ApolloJsonElement,
+        context: MetadataGeneratorContext,
+    ): Map<String, ApolloJsonElement> {
+        if (context.field.type.rawType().name == "UserConnection") {
+            obj as Map<String, ApolloJsonElement>
+            val edges = obj["edges"] as List<Map<String, ApolloJsonElement>>
+            val startCursor = edges.firstOrNull()?.get("cursor") as String?
+            val endCursor = edges.lastOrNull()?.get("cursor") as String?
+            return mapOf(
+                "startCursor" to startCursor,
+                "endCursor" to endCursor,
+                "before" to context.argumentValue("before"),
+                "after" to context.argumentValue("after"),
+            )
+        }
+        return emptyMap()
+    }
+}
+```
+
+For the metadata to be accessible in the merger, the connection field must be **embedded** (stored inline rather than as a reference). Use the `@embeddedField` directive:
+
+```graphql
+# Embed usersConnection directly in the QUERY_ROOT record
+extend type Query @embeddedField(name: "usersConnection")
+
+# Embed edges directly in the UserConnection record
+extend type UserConnection @embeddedField(name: "edges")
+```
+
+With metadata and embedded fields in place, the merger can decide whether to append, prepend, or reset based on cursor alignment:
+
+```kotlin
+object ConnectionFieldMerger : FieldRecordMerger.FieldMerger {
+    @Suppress("UNCHECKED_CAST")
+    override fun mergeFields(
+        existing: FieldRecordMerger.FieldInfo,
+        incoming: FieldRecordMerger.FieldInfo,
+    ): FieldRecordMerger.FieldInfo {
+        val existingStartCursor = existing.metadata["startCursor"]
+        val existingEndCursor = existing.metadata["endCursor"]
+        val incomingBeforeArgument = incoming.metadata["before"]
+        val incomingAfterArgument = incoming.metadata["after"]
+
+        val existingList = (existing.value as Map<String, ApolloJsonElement>)["edges"] as List<*>
+        val incomingList = (incoming.value as Map<String, ApolloJsonElement>)["edges"] as List<*>
+
+        val mergedList: List<*> = when {
+            incomingAfterArgument == existingEndCursor -> existingList + incomingList   // next page
+            incomingBeforeArgument == existingStartCursor -> incomingList + existingList // previous page
+            else -> incomingList // unrelated page: reset
+        }
+
+        val mergedFieldValue = (existing.value as Map<String, ApolloJsonElement>).toMutableMap()
+        mergedFieldValue["edges"] = mergedList
+        return FieldRecordMerger.FieldInfo(
+            value = mergedFieldValue,
+            metadata = emptyMap(), // update as needed
+        )
+    }
+}
+```
+
+## Manual pagination with ApolloStore
+
+For maximum control — or for cases where the automatic merging approaches don't fit — you can read and write the cache directly using `ApolloStore`:
+
+```kotlin
+suspend fun fetchAndMergePage(nextPage: Int) {
+    // 1. Read the current merged list from the cache
+    val listQuery = UsersPageQuery(page = 1)
+    val cacheResponse = apolloClient.query(listQuery)
+        .fetchPolicy(FetchPolicy.CacheOnly)
+        .execute()
+
+    // 2. Fetch the next page from the network without updating the cache
+    val networkResponse = apolloClient.query(UsersPageQuery(page = nextPage))
+        .fetchPolicy(FetchPolicy.NetworkOnly)
+        .execute()
+
+    // 3. Merge the new page into the existing list
+    val mergedList = cacheResponse.data!!.usersPage.items +
+        networkResponse.data!!.usersPage.items
+    val dataWithMergedList = networkResponse.data!!.copy(
+        usersPage = networkResponse.data!!.usersPage.copy(items = mergedList)
+    )
+
+    // 4. Write the merged result back to the cache and notify watchers
+    val keys = apolloClient.apolloStore.writeOperation(
+        operation = listQuery,
+        data = dataWithMergedList,
+    )
+    apolloClient.apolloStore.publish(keys)
+}
+```
+
+Because the merged data is written back under `UsersPageQuery(page = 1)`, any watcher on that query receives the full accumulated list every time a new page is merged in.
+
+<Note>
+In this example you need to track which page to fetch next. You can store a simple counter in `SharedPreferences`, or return a `pageInfo` object from the server and store it in the cache alongside the list data.
+</Note>

@@ -1,0 +1,169 @@
+---
+title: "Optimistic updates and rollback in Apollo Kotlin"
+description: "Write speculative mutation results to the cache before the server responds, improving perceived responsiveness, then roll back if the mutation fails."
+---
+
+Optimistic updates let you write a predicted result to the normalized cache immediately when a mutation is triggered — before the server has responded. The UI reflects the change right away, and if the server confirms the result, nothing extra needs to happen. If the mutation fails, you call `rollbackOptimisticUpdates` to remove the speculative data and restore the previous state. This pattern eliminates the latency gap between user interaction and visible feedback and is especially valuable in high-latency environments.
+
+## Enabling optimistic updates
+
+Optimistic updates are disabled by default. Pass `enableOptimisticUpdates = true` when configuring the cache to opt in.
+
+<Tabs>
+  <Tab title="ApolloClient.Builder">
+    ```kotlin
+    ApolloClient.Builder()
+        .normalizedCache(
+            normalizedCacheFactory = MemoryCacheFactory(),
+            cacheKeyGenerator = TypePolicyCacheKeyGenerator(typePolicies),
+            cacheResolver = FieldPolicyCacheResolver(fieldPolicies),
+            enableOptimisticUpdates = true,
+        )
+        .build()
+    ```
+  </Tab>
+  <Tab title="CacheManager">
+    ```kotlin
+    val cacheManager = CacheManager(
+        normalizedCacheFactory = MemoryCacheFactory(),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(fieldPolicies),
+        enableOptimisticUpdates = true,
+    )
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+Calling `writeOptimisticUpdates` or `rollbackOptimisticUpdates` on a store that was created without `enableOptimisticUpdates = true` will throw an exception.
+</Warning>
+
+## Generating a mutation ID
+
+Each optimistic update is tagged with a `Uuid` from the `com.benasher44:uuid` library. Use the same ID when writing the update and when rolling it back.
+
+```kotlin
+import com.benasher44.uuid.uuid4
+
+val mutationId = uuid4()
+```
+
+## Writing an optimistic update
+
+### For an operation
+
+`ApolloStore.writeOptimisticUpdates` accepts an `Operation` and the data you expect the server to return. Pass `publish = true` to immediately notify any watchers.
+
+```kotlin
+val mutationId = uuid4()
+
+val optimisticData = UpdateUserNameMutation.Data(
+    updateUser = UpdateUserNameMutation.UpdateUser(
+        id = "user:42",
+        name = "Alice",
+    )
+)
+
+apolloClient.apolloStore.writeOptimisticUpdates(
+    operation = UpdateUserNameMutation(id = "42", name = "Alice"),
+    data = optimisticData,
+    mutationId = mutationId,
+    publish = true,
+)
+```
+
+### For a fragment
+
+Pass a `Fragment`, the `CacheKey` of the root record, the optimistic data, and a `mutationId`.
+
+```kotlin
+apolloClient.apolloStore.writeOptimisticUpdates(
+    fragment = UserNameFragment(),
+    cacheKey = CacheKey("User", "42"),
+    data = UserNameFragment.Data(name = "Alice"),
+    mutationId = mutationId,
+    publish = true,
+)
+```
+
+## Rolling back an optimistic update
+
+Call `rollbackOptimisticUpdates` with the same `mutationId` to remove the speculative data. Pass `publish = true` so watchers re-read the canonical cache state.
+
+```kotlin
+apolloClient.apolloStore.rollbackOptimisticUpdates(
+    mutationId = mutationId,
+    publish = true,
+)
+```
+
+## Full example: write, execute, rollback on failure
+
+The example below performs the complete lifecycle: write optimistic data, fire the mutation, and roll back if the network call throws.
+
+```kotlin
+import com.benasher44.uuid.uuid4
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+
+suspend fun renameUser(client: ApolloClient, userId: String, newName: String) {
+    val mutationId = uuid4()
+    val mutation = UpdateUserNameMutation(id = userId, name = newName)
+
+    // 1. Write the optimistic result so the UI updates immediately.
+    withContext(Dispatchers.IO) {
+        client.apolloStore.writeOptimisticUpdates(
+            operation = mutation,
+            data = UpdateUserNameMutation.Data(
+                updateUser = UpdateUserNameMutation.UpdateUser(
+                    id = userId,
+                    name = newName,
+                )
+            ),
+            mutationId = mutationId,
+            publish = true,
+        )
+    }
+
+    try {
+        // 2. Execute the actual mutation.
+        client.mutation(mutation).execute()
+        // On success the server response is written to the canonical cache,
+        // overwriting the optimistic layer automatically.
+    } catch (e: Exception) {
+        // 3. Roll back the optimistic data so the UI reverts.
+        withContext(Dispatchers.IO) {
+            client.apolloStore.rollbackOptimisticUpdates(
+                mutationId = mutationId,
+                publish = true,
+            )
+        }
+        throw e
+    }
+}
+```
+
+## The `publish` parameter
+
+Both `writeOptimisticUpdates` and `rollbackOptimisticUpdates` return the `Set<String>` of record field keys that changed. When `publish = false` (the default) those keys are not broadcast and active `watch` flows do not re-execute. Call `ApolloStore.publish(keys)` manually if you need finer control — for example to batch multiple writes before a single notification.
+
+```kotlin
+val keys1 = apolloClient.apolloStore.writeOptimisticUpdates(
+    operation = mutationA,
+    data = dataA,
+    mutationId = idA,
+    publish = false,
+)
+val keys2 = apolloClient.apolloStore.writeOptimisticUpdates(
+    operation = mutationB,
+    data = dataB,
+    mutationId = idB,
+    publish = false,
+)
+// Publish both changes in a single notification.
+apolloClient.apolloStore.publish(keys1 + keys2)
+```
+
+<Note>
+All `ApolloStore` operations are `suspend` functions but the SQL cache on Android blocks the calling thread while accessing the disk. Always call these functions from a `Dispatchers.IO` coroutine context on Android.
+</Note>

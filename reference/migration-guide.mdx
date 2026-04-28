@@ -1,0 +1,298 @@
+---
+title: "Migrate from the old apollo-normalized-cache lib"
+description: "Step-by-step guide to migrate from the deprecated com.apollographql.apollo:apollo-normalized-cache to the new standalone normalized cache library."
+---
+
+The normalized cache is now hosted in a dedicated repository and published on its own versioning schedule. The version bundled in the Apollo Kotlin main repository is deprecated starting with Apollo Kotlin v5 and will be removed in a future release. This standalone library is where new features are added.
+
+This guide walks you through the changes required to migrate an existing project to the new library.
+
+**Prerequisites:** Apollo Kotlin **v4.3.0** or later is required.
+
+<Steps>
+
+<Step title="Update dependencies">
+
+Replace the old Maven coordinates with the new ones in your `build.gradle.kts`:
+
+```kotlin
+dependencies {
+  // Remove
+  implementation("com.apollographql.apollo:apollo-normalized-cache")        // Memory cache
+  implementation("com.apollographql.apollo:apollo-normalized-cache-sqlite") // SQLite cache
+
+  // Add
+  implementation("com.apollographql.cache:normalized-cache:%latest_version%")        // Memory cache
+  implementation("com.apollographql.cache:normalized-cache-sqlite:%latest_version%") // SQLite cache
+}
+```
+
+<Note>
+The `com.apollographql.apollo:apollo-normalized-cache-api` artifact no longer exists. The code it contained has been merged into `com.apollographql.cache:normalized-cache`.
+</Note>
+
+</Step>
+
+<Step title="Update imports">
+
+Replace the old package prefix with the new one across your source files:
+
+```kotlin
+// Replace
+import com.apollographql.apollo.cache.normalized.*
+// With
+import com.apollographql.cache.normalized.*
+
+// Replace
+import com.apollographql.apollo.cache.normalized.api.MemoryCacheFactory
+// With
+import com.apollographql.cache.normalized.memory.MemoryCacheFactory
+```
+
+</Step>
+
+<Step title="Update linked directives">
+
+If you use `@typePolicy` or `@fieldPolicy` directives, update your `extra.graphqls` file to import them from the new `cache` specification instead of `kotlin_labs`:
+
+```graphql
+# Replace
+extend schema
+  @link(url: "https://specs.apollo.dev/kotlin_labs/v0.3", import: ["@typePolicy", "@fieldPolicy"])
+
+# With
+extend schema
+  @link(url: "https://specs.apollo.dev/kotlin_labs/v0.5") # un-imports old directives (not needed with Apollo Kotlin v4.4.2+)
+  @link(url: "https://specs.apollo.dev/cache/v0.4", import: ["@typePolicy", "@fieldPolicy"])
+```
+
+</Step>
+
+<Step title="Add the compiler plugin">
+
+Configure the normalized cache compiler plugin in your `build.gradle.kts`:
+
+<Tabs>
+  <Tab title="Apollo Kotlin v4">
+
+```kotlin
+apollo {
+  service("service") {
+    // ...
+
+    // Add this
+    plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:%latest_version%") {
+      argument("com.apollographql.cache.packageName", packageName.get())
+    }
+  }
+}
+```
+
+  </Tab>
+  <Tab title="Apollo Kotlin v5+">
+
+```kotlin
+apollo {
+  service("service") {
+    // ...
+
+    // Add this
+    plugin("com.apollographql.cache:normalized-cache-apollo-compiler-plugin:%latest_version%")
+    pluginArgument("com.apollographql.cache.packageName", packageName.get())
+  }
+}
+```
+
+  </Tab>
+</Tabs>
+
+<Note>
+If you are already using an Apollo compiler plugin, upgrade to Apollo Kotlin v5+ to use multiple plugins. Alternatively, you can wrap the cache plugin in your own plugin.
+</Note>
+
+For most projects, completing steps 1–4 is sufficient. The sections below cover additional breaking changes that may apply depending on how you use the cache.
+
+</Step>
+
+</Steps>
+
+## Database schema change
+
+The SQLite cache now uses a different schema:
+
+- **Before:** records were stored as JSON in a text column.
+- **Now:** records are stored in an equivalent binary format in a blob column.
+
+When the library opens an existing database and detects the old schema, it **automatically deletes all existing data** and creates the new schema.
+
+<Warning>
+This is a destructive operation. All previously cached data is lost when the library first opens an old database.
+</Warning>
+
+If your application must preserve cached data across the upgrade, you can manually transfer records from the old database to a new one before upgrading. See the [migration test](https://github.com/apollographql/apollo-kotlin-normalized-cache/blob/main/tests/migration/src/commonTest/kotlin/MigrationTest.kt#L157) for a worked example. Test migration scenarios thoroughly before deploying to production.
+
+## `ApolloStore` API changes
+
+### Partial cache reads
+
+`readOperation()` now returns `ApolloResponse<D>` instead of `D`. This enables returning partial data from the cache. Previously, if any field was missing, the method threw a `CacheMissException` and returned no data at all.
+
+With the new behavior, fields that cannot be resolved are returned as `null` (when the schema permits) and the corresponding errors are surfaced in `ApolloResponse.errors`. `ApolloResponse.cacheInfo.isCacheHit` is `false` when any field is missing.
+
+### Partial responses and errors are now stored
+
+`storePartialResponses()` has been removed. Storing partial responses is now the default behavior. Errors returned by the server are stored in the cache, and `readOperation()` will return them on subsequent reads.
+
+By default, errors do **not** overwrite existing data in the cache. To change this behavior:
+
+```kotlin
+errorsReplaceCachedValues(true)
+```
+
+### Publishing changes to watchers
+
+Write methods previously came in two flavors — a `suspend` one with a `publish` parameter, and a non-suspend `writeOperationSync` variant. Only the `suspend` versions remain, and they do **not** publish by default. Pass `publish = true` or call `publish()` manually to notify watchers.
+
+```kotlin
+// Replace
+store.writeOperation(operation, data)
+
+// With
+store.writeOperation(operation, data, publish = true)
+```
+
+### `CustomScalarAdapters` no longer needed in method calls
+
+Previously, if you configured custom scalar adapters on your client, you had to forward them to every `ApolloStore` method call. `ApolloStore` now holds a reference to the client's `CustomScalarAdapters` internally, so the argument has been removed from individual methods.
+
+```kotlin
+// Replace
+client.apolloStore.writeOperation(
+    operation = operation,
+    data = data,
+    customScalarAdapters = client.customScalarAdapters
+)
+
+// With
+client.apolloStore.writeOperation(
+    operation = operation,
+    data = data
+)
+```
+
+### `ApolloStore` interface renamed to `CacheManager`
+
+The `ApolloStore` interface has been renamed to `CacheManager`. The `ApolloClient.Builder.store()` extension has been renamed to `cacheManager()` accordingly.
+
+```kotlin
+// Replace
+val myStore = object : ApolloStore {
+  // ...
+}
+val apolloClient = ApolloClient.Builder()
+    .store(myStore)
+    .build()
+
+// With
+val myStore = object : CacheManager {
+  // ...
+}
+val apolloClient = ApolloClient.Builder()
+    .cacheManager(myStore)
+    .build()
+```
+
+### Other `ApolloStore` changes
+
+- **All operations are now `suspend`.** Depending on the underlying cache implementation, they may suspend or block the calling thread. The SQL cache on Android blocks the thread during disk I/O, so these calls must not run on the main thread. Wrap them in `withContext(Dispatchers.IO)` when needed.
+- **`readFragment()` now returns `ReadResult<D>`** (previously `D`). This allows metadata such as staleness to be surfaced alongside the returned data.
+- **Records are now rooted per operation type** (`QUERY_ROOT`, `MUTATION_ROOT`, `SUBSCRIPTION_ROOT`). Previously all roots shared the same level, which could cause key conflicts.
+
+## `CacheResolver` and `CacheKeyResolver` API changes
+
+Both interfaces now accept a `ResolverContext` parameter instead of individual arguments, making the API more future-proof:
+
+```kotlin
+// Replace
+interface CacheResolver {
+  fun resolveField(
+      field: CompiledField,
+      variables: Executable.Variables,
+      parent: Map<String, @JvmSuppressWildcards Any?>,
+      parentId: String,
+  ): Any?
+}
+
+// With
+interface CacheResolver {
+  fun resolveField(context: ResolverContext): Any?
+}
+```
+
+`resolveField` can also return a `ResolvedValue` when metadata should accompany the resolved value (for example, staleness information).
+
+### `TypePolicyCacheKeyGenerator`
+
+Pass the generated type policies to the constructor. The policies are available at `yourpackage.cache.Cache.typePolicies` after adding the compiler plugin.
+
+If entity IDs are unique across the entire service, pass `CacheKey.Scope.SERVICE` to reduce cache storage and improve hit rates:
+
+```kotlin
+// Replace
+val apolloClient = ApolloClient.Builder()
+    .normalizedCache(cacheFactory)
+    .build()
+
+// With
+val apolloClient = ApolloClient.Builder()
+    .normalizedCache(
+        cacheFactory,
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(
+            typePolicies = Cache.typePolicies,
+            keyScope = CacheKey.Scope.SERVICE // defaults to TYPE
+        )
+    )
+    .build()
+```
+
+### `FieldPolicyCacheResolver`
+
+`FieldPolicyCacheResolver` now supports simple list cases. If a field accepts a flat list of IDs, you no longer need a custom `CacheResolver` — `@fieldPolicy` handles it. You can also pass `CacheKey.Scope.SERVICE` if IDs are unique across the service:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .normalizedCache(
+        cacheFactory,
+        cacheKeyGenerator = /* ... */,
+        cacheResolver = FieldPolicyCacheResolver(
+            keyScope = CacheKey.Scope.SERVICE // defaults to TYPE
+        )
+    )
+    .build()
+```
+
+## `CacheKey` type used in more APIs
+
+For consistency, `CacheKey` is now used instead of `String` in the following APIs:
+
+- `ApolloStore.remove()`
+- `Record.key`
+- `NormalizedCache.loadRecord()`
+
+## Removed and deprecated APIs
+
+- **`ApolloCacheHeaders.EVICT_AFTER_READ`** is removed. Call `ApolloStore.remove()` manually when you need to evict a record after reading it.
+- **`NormalizedCache.remove(pattern: String)`** is removed. Open an issue in the repository if you need this feature reinstated.
+
+## Generated `cache()` extension
+
+The compiler plugin generates an `ApolloClient.Builder.cache()` extension that configures the `CacheKeyGenerator`, `MetadataGenerator`, `CacheResolver`, and `RecordMerger` based on type policies, connection types, and max ages declared in the schema:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    // ...
+    .cache(cacheFactory = /* ... */)
+    .build()
+```
+
+Optionally pass a `defaultMaxAge` (defaults to infinity) and a `keyScope` (defaults to `TYPE`).

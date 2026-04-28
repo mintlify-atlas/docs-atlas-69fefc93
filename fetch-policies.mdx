@@ -1,0 +1,188 @@
+---
+title: "Fetch policies: cache, network, and hybrid strategies"
+description: "Control how Apollo Kotlin queries resolve data — from cache only, network only, or a combination — using FetchPolicy and related per-call options."
+---
+
+Fetch policies determine where Apollo Kotlin looks for data when you execute a query: the local normalized cache, the network, or both. Choosing the right policy lets you balance freshness against speed and offline availability. Every `ApolloCall` inherits the client-level default (`CacheFirst`) and can override it per operation.
+
+## The five fetch policies
+
+Apollo Kotlin exposes five strategies through the `FetchPolicy` enum. Each value maps to a different read/write order between cache and network.
+
+<Tabs>
+  <Tab title="CacheFirst">
+    The cache is read first. If all requested fields are present and not stale, the cached response is returned immediately without touching the network. If any field is missing or stale, the network is queried instead.
+
+    This is the **default** policy. It minimises network usage while still falling back to fresh data when needed.
+
+    ```kotlin
+    val response = client.query(MyQuery())
+        .fetchPolicy(FetchPolicy.CacheFirst)
+        .execute()
+    ```
+  </Tab>
+  <Tab title="CacheOnly">
+    Only the local cache is consulted. If any required field is absent, `response.exception` is set to a `CacheMissException` (when `cacheMissesAsException` is `true`, the default).
+
+    Use this policy when you want to read data you have already fetched and do not want to risk an unintended network call.
+
+    ```kotlin
+    val response = client.query(MyQuery())
+        .fetchPolicy(FetchPolicy.CacheOnly)
+        .execute()
+    ```
+  </Tab>
+  <Tab title="NetworkOnly">
+    The network is always queried and the cache is **not** consulted for reading, though the response is still written to the cache for future reads. If the network request fails, `response.exception` is set.
+
+    Use this when you always need the freshest server data.
+
+    ```kotlin
+    val response = client.query(MyQuery())
+        .fetchPolicy(FetchPolicy.NetworkOnly)
+        .execute()
+    ```
+  </Tab>
+  <Tab title="NetworkFirst">
+    The network is tried first. If the network request succeeds the response is returned (and written to cache). If the network request fails, the cache is consulted as a fallback.
+
+    Use this when freshness is preferred but you still want offline resilience.
+
+    ```kotlin
+    val response = client.query(MyQuery())
+        .fetchPolicy(FetchPolicy.NetworkFirst)
+        .execute()
+    ```
+  </Tab>
+  <Tab title="CacheAndNetwork">
+    The cache is read first and emitted immediately, then the network is queried and its response is also emitted. This policy can emit **two** successful responses for a single call.
+
+    <Warning>
+      Because `CacheAndNetwork` can emit multiple responses, do **not** use `ApolloCall.execute()` with this policy — it only collects the first emission. Use `ApolloCall.toFlow()` or `ApolloCall.watch()` instead.
+    </Warning>
+
+    ```kotlin
+    client.query(MyQuery())
+        .fetchPolicy(FetchPolicy.CacheAndNetwork)
+        .toFlow()
+        .collect { response ->
+            // called once for the cache hit, then again with fresh network data
+        }
+    ```
+  </Tab>
+</Tabs>
+
+## Policy comparison
+
+| Policy | Reads cache | Reads network | Multiple emissions |
+|---|---|---|---|
+| `CacheFirst` | First | On miss only | No |
+| `CacheOnly` | Always | Never | No |
+| `NetworkOnly` | Never | Always | No |
+| `NetworkFirst` | On failure | First | No |
+| `CacheAndNetwork` | First | Always | Yes |
+
+## Setting a policy on a call
+
+Call `.fetchPolicy()` on any `ApolloCall` before executing it. The method is available on queries, mutations, and subscriptions, though only queries use it — mutations and subscriptions always use `NetworkOnly`.
+
+```kotlin
+val response = client.query(HomeScreenQuery())
+    .fetchPolicy(FetchPolicy.NetworkFirst)
+    .execute()
+```
+
+You can also set a client-level default so every query uses the same policy unless overridden:
+
+```kotlin
+val client = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .normalizedCache(cacheFactory)
+    // every query will default to NetworkFirst
+    .fetchPolicy(FetchPolicy.NetworkFirst)
+    .build()
+```
+
+## Handling cache errors
+
+### `serverErrorsAsException`
+
+When `true` (the default), any field stored as a GraphQL error in the cache causes the response to carry a `null` data and a non-null `ApolloGraphQLException` instead of a partial result.
+
+Set it to `false` to receive partial responses where GraphQL errors appear in `response.errors`:
+
+```kotlin
+val response = client.query(MyQuery())
+    .fetchPolicy(FetchPolicy.CacheOnly)
+    .serverErrorsAsException(false) // allow partial responses
+    .execute()
+```
+
+### `cacheMissesAsException`
+
+When `true` (the default), any missing field causes a `CacheMissException`. Set it to `false` to allow partial responses where missing fields are represented as errors in `response.errors`:
+
+```kotlin
+val response = client.query(MyQuery())
+    .fetchPolicy(FetchPolicy.CacheOnly)
+    .cacheMissesAsException(false) // allow partial cache reads
+    .execute()
+```
+
+## Accepting stale data with `maxStale`
+
+The cache can mark fields as stale when they exceed their configured max-age (see expiration docs). By default, stale fields are treated as cache misses. Use `.maxStale()` to accept stale data up to a given age:
+
+```kotlin
+val response = client.query(MyQuery())
+    .fetchPolicy(FetchPolicy.CacheOnly)
+    .maxStale(1.hours)
+    .execute()
+```
+
+The duration is the maximum additional time beyond the field's max-age that you are willing to accept. For example, if a field's max-age is 5 minutes and `maxStale` is 1 hour, the field is considered valid for up to 65 minutes after it was received.
+
+### Checking staleness with `CacheInfo.isStale`
+
+Even when `maxStale` allows a stale field through, you can inspect `CacheInfo.isStale` on the response to decide whether to trigger a background refresh:
+
+```kotlin
+val response = client.query(MyQuery())
+    .fetchPolicy(FetchPolicy.CacheOnly)
+    .maxStale(1.hours)
+    .execute()
+
+if (response.cacheInfo?.isStale == true) {
+    // At least one field in the response is stale — consider refreshing
+}
+```
+
+`CacheInfo` also exposes `isFromCache`, `isCacheHit`, `cacheMissException`, and `networkException` for detailed diagnostics.
+
+## Reactive queries with `watch()`
+
+`watch()` returns a `Flow` that emits the initial response and then re-emits whenever the relevant cache records change. It uses `CacheFirst` for the initial fetch and `CacheOnly` for subsequent re-fetches by default.
+
+```kotlin
+client.query(UserProfileQuery(userId = "42"))
+    .watch()
+    .collect { response ->
+        // re-emitted automatically when the cache is updated
+        updateUi(response.data)
+    }
+```
+
+`watch()` is the idiomatic way to keep UI state in sync with the cache. It composes naturally with `CacheAndNetwork` for the initial fetch:
+
+```kotlin
+client.query(UserProfileQuery(userId = "42"))
+    .fetchPolicy(FetchPolicy.CacheAndNetwork)
+    .watch()
+    .collect { response ->
+        updateUi(response.data)
+    }
+```
+
+<Note>
+  When you write data directly to the cache through `ApolloStore` or `CacheManager`, call `publish()` on the store to notify active `watch()` flows of the change.
+</Note>

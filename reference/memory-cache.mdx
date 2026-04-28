@@ -1,0 +1,120 @@
+---
+title: "MemoryCacheFactory and MemoryCache API reference"
+description: "In-process LRU cache for Apollo Kotlin: fastest backend, data is lost on restart. Covers MemoryCacheFactory params, LRU eviction, and chaining with SqlNormalizedCache."
+---
+
+`MemoryCache` is an in-process, LRU-evicting cache backend. Because it stores records directly in heap memory, reads and writes are the fastest of any Apollo Kotlin cache backend — there is no serialization or I/O involved. The trade-off is that cached data does not survive a process restart. Use `MemoryCache` on its own during development or testing, or chain it in front of `SqlNormalizedCache` for a two-tier production setup.
+
+---
+
+## MemoryCacheFactory
+
+`MemoryCacheFactory` is the recommended way to create a `MemoryCache`. Pass it to `CacheManager()` or `ApolloClient.Builder.normalizedCache()`.
+
+```kotlin
+class MemoryCacheFactory(
+    maxSizeBytes: Int = Int.MAX_VALUE,
+    expireAfterMillis: Long = -1,
+) : NormalizedCacheFactory()
+```
+
+<ParamField path="maxSizeBytes" type="Int" default="Int.MAX_VALUE">
+  Maximum total size of records held in memory, measured in bytes as calculated by `RecordWeigher`. When the cache exceeds this limit, the least-recently-used records are evicted to make room. Defaults to `Int.MAX_VALUE`, which effectively disables size-based eviction.
+</ParamField>
+
+<ParamField path="expireAfterMillis" type="Long" default="-1">
+  Time in milliseconds after which a cache entry is considered expired. Expired entries are removed lazily on the next `loadRecord` call that encounters them, not proactively by a background task. Pass `-1` to disable time-based expiration.
+</ParamField>
+
+### Creating a size-bounded memory cache
+
+```kotlin
+val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024) // 10 MiB
+```
+
+### Creating an unbounded memory cache
+
+```kotlin
+val cacheFactory = MemoryCacheFactory()
+```
+
+---
+
+## Chaining with SQLite
+
+`MemoryCacheFactory.chain()` connects a second `NormalizedCacheFactory` to form a two-tier cache. The memory layer acts as a hot cache; on a miss the SQL layer is consulted and the result is promoted to memory.
+
+```kotlin
+fun chain(factory: NormalizedCacheFactory): MemoryCacheFactory
+```
+
+<ParamField path="factory" type="NormalizedCacheFactory" required>
+  The next cache factory in the chain. Typically `SqlNormalizedCacheFactory`.
+</ParamField>
+
+```kotlin
+val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+    .chain(SqlNormalizedCacheFactory("apollo.db"))
+```
+
+When this factory's `create()` is called, it instantiates a `MemoryCache` whose `nextCache` is the `SqlNormalizedCache` created by the chained factory. All `NormalizedCache` operations (reads, writes, removes, clear) cascade through the chain in order.
+
+---
+
+## LRU eviction
+
+`MemoryCache` maintains a size-weighted LRU map. The weight of each entry is:
+
+```
+weight(entry) = key.length + RecordWeigher.calculateBytes(record)
+```
+
+When a new record is inserted or updated and the total weight exceeds `maxSizeBytes`, the least-recently-used entries are evicted until the cache is within its limit. Eviction affects only the memory layer; records already persisted in a chained SQL cache are not removed.
+
+---
+
+## Thread safety
+
+`MemoryCache` uses a `Mutex` with reentrant support to serialize concurrent access. All `suspend` methods acquire the lock before touching the internal LRU map. Because the lock is reentrant, code that calls `loadRecords` from within `merge` does not deadlock. There is no blocking I/O; the lock is released as soon as the in-memory operation completes.
+
+---
+
+## MemoryCache internals
+
+```kotlin
+class MemoryCache(
+    override val nextCache: NormalizedCache? = null,
+    private val maxSizeBytes: Int = Int.MAX_VALUE,
+    private val expireAfterMillis: Long = -1,
+) : NormalizedCache
+```
+
+`MemoryCache` is not usually constructed directly. Use `MemoryCacheFactory` instead. The `nextCache` property participates in the `NormalizedCache` chain: reads fall through to `nextCache` on a miss and the result is back-filled into the memory layer. Writes propagate to `nextCache` after the memory layer has been updated.
+
+### trim support
+
+`MemoryCache.trim()` delegates to `nextCache.trim()` if one exists, otherwise returns `-1`. Size-based eviction for the memory layer is handled automatically by LRU on every write, not through `trim()`.
+
+---
+
+## Ideal use cases
+
+- **Development and tests** — Fast, deterministic, no persistent state between runs.
+- **Hot cache layer** — Combined with `SqlNormalizedCacheFactory`, eliminates redundant disk reads for frequently accessed objects.
+- **Short-lived processes** — Command-line tools or serverless functions where persistence between invocations is not required.
+
+---
+
+## Example: two-tier setup with ApolloClient
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .normalizedCache(
+        normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+            .chain(SqlNormalizedCacheFactory("apollo.db")),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(fieldPolicies),
+    )
+    .build()
+```

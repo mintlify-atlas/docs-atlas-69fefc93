@@ -1,0 +1,135 @@
+---
+title: "Cache performance benchmarks and optimization tips"
+description: "Benchmark data for memory and SQLite cache reads and writes on real Android hardware, plus practical tips for reducing cache overhead in production."
+---
+
+Cache performance is determined by the number and depth of records in a response, the cache backend (in-memory versus SQLite), and how the cache is configured. For most apps the defaults are fine, but large list queries or very deep nested queries on low-end devices can produce noticeable lag. This page provides concrete measurements to help you set expectations, explains the tradeoffs between the two built-in backends, and lists actionable steps you can take when performance matters.
+
+## Benchmark methodology
+
+All measurements below were taken on a **Samsung Galaxy S8 (2017)** running **v1.0.0-beta.1** of the library. The benchmark source is in the [Apollo Kotlin benchmark module](https://github.com/apollographql/apollo-kotlin/tree/main/benchmark).
+
+Two representative query shapes were used:
+
+| Query type | Description |
+|---|---|
+| **Nested** | A fairly nested query involving lists and fragments — approximately 6 000 records / ~2 MiB of data. |
+| **Large list** | A simple query returning 10 000 items in a flat list, each with 2 fields — approximately 10 000 records / ~1.5 MiB of data. |
+
+<Note>
+These numbers represent a single run on a mid-range 2017 device. Newer hardware will be faster; lower-end devices may be slower. Use these figures as order-of-magnitude guidance rather than hard limits.
+</Note>
+
+## Cache write benchmarks
+
+Write durations include normalizing the generated models and writing to the cache. JSON parsing time is not included.
+
+| Cache | Query type | Duration |
+|---|---|---|
+| Memory | Nested | ~800 ms |
+| Memory | Large list | ~800 ms |
+| SQL | Nested | ~1 500 ms |
+| SQL | Large list | ~1 800 ms |
+
+## Cache read benchmarks
+
+Read durations include reading from the cache, de-normalizing, and instantiating the generated models.
+
+| Cache | Query type | Duration |
+|---|---|---|
+| Memory | Nested | ~530 ms |
+| Memory | Large list | ~490 ms |
+| SQL | Nested | ~830 ms |
+| SQL | Large list | ~850 ms |
+
+## Memory vs SQLite tradeoffs
+
+<CardGroup cols={2}>
+  <Card title="Memory cache" icon="bolt">
+    Roughly 1.5–2× faster for both reads and writes. Data is held in a plain Kotlin `Map` keyed by `CacheKey`. The cache is lost when the process is killed or the app is restarted, so it is best used as a fast hot layer or as the sole cache in short-lived processes.
+  </Card>
+  <Card title="SQLite cache" icon="database">
+    Data survives process death and app restarts. Reads and writes require disk I/O, which adds latency — especially on older hardware or when the storage is under load. Use SQLite when cache persistence across sessions is required.
+  </Card>
+</CardGroup>
+
+The two backends can be chained so that reads hit memory first and fall through to SQLite only on a miss. Writes go to both layers simultaneously.
+
+```kotlin
+// Chain a fast memory layer in front of a persistent SQL layer.
+val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+    .chain(SqlNormalizedCacheFactory("apollo.db"))
+
+ApolloClient.Builder()
+    .normalizedCache(
+        normalizedCacheFactory = cacheFactory,
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(fieldPolicies),
+    )
+    .build()
+```
+
+## Tips for improving performance
+
+<Steps>
+  <Step title="Use CacheKey.Scope.SERVICE when IDs are globally unique">
+    The default `CacheKey.Scope.TYPE` prefixes every key with the concrete type name (e.g. `User:42`). When your service guarantees that object IDs are unique across all types, switch to `CacheKey.Scope.SERVICE` so keys contain only the ID value (`42`). This reduces the size of every stored key and the string allocations needed during normalization and resolution.
+
+    ```kotlin
+    TypePolicyCacheKeyGenerator(
+        typePolicies = generatedTypePolicies,
+        keyScope = CacheKey.Scope.SERVICE,
+    )
+    ```
+  </Step>
+  <Step title="Chain memory and SQLite for a hot/cold cache">
+    Serve repeated reads from memory while SQLite provides persistence. The `chain()` factory combinator wires this automatically, as shown in the example above.
+  </Step>
+  <Step title="Write to cache asynchronously">
+    Setting `writeToCacheAsynchronously = true` in `normalizedCache()` writes to the cache after the response has been emitted to the caller. This prevents cache I/O from blocking the response delivery path and makes the UI feel faster, at the cost of a brief window where the cache and the in-flight response are out of sync.
+
+    ```kotlin
+    ApolloClient.Builder()
+        .normalizedCache(
+            normalizedCacheFactory = cacheFactory,
+            cacheKeyGenerator = cacheKeyGenerator,
+            cacheResolver = cacheResolver,
+            writeToCacheAsynchronously = true,
+        )
+        .build()
+    ```
+  </Step>
+  <Step title="Trim the SQLite cache periodically">
+    The SQL backend tracks an `updated` timestamp for every record and supports a `trim` operation that removes the oldest records when a size threshold is exceeded.
+
+    ```kotlin
+    // Remove oldest records once the cache exceeds 50 MiB, trimming 10 % of data.
+    apolloClient.apolloStore.trim(
+        maxSizeBytes = 50 * 1024 * 1024,
+        trimFactor = 0.1f,
+    )
+    ```
+  </Step>
+</Steps>
+
+## Thread safety and the SQL cache on Android
+
+Although `ApolloStore` and `CacheManager` operations are `suspend` functions, the SQL cache on Android **blocks the calling thread** while accessing the disk. You must not call these operations on the main thread.
+
+<Warning>
+Wrap all direct `ApolloStore` calls in a `withContext(Dispatchers.IO)` block on Android when using the SQLite backend to avoid `NetworkOnMainThreadException`-style blocking on the UI thread.
+</Warning>
+
+```kotlin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+suspend fun readFromCache(client: ApolloClient) {
+    val response = withContext(Dispatchers.IO) {
+        client.apolloStore.readOperation(MyQuery())
+    }
+    // Use response.data
+}
+```
+
+Mutations and watched queries issued through `ApolloClient` are automatically dispatched on appropriate threads; you only need to manage dispatchers when calling `apolloStore` methods directly.

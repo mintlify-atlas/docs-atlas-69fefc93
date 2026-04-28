@@ -1,0 +1,219 @@
+---
+title: "SqlNormalizedCacheFactory: SQLite cache reference"
+description: "Set up Apollo Kotlin SQLite caching on Android, JVM, iOS, and macOS. Covers SqlNormalizedCacheFactory constructors, file paths, trim support, and driver options."
+---
+
+`SqlNormalizedCacheFactory` creates a `SqlNormalizedCache` backed by a SQLite database. Unlike the memory cache, data written to the SQL cache survives process restarts, making it the right choice for offline-first applications or any scenario where you need the cache to persist between app launches.
+
+## Artifact
+
+Add the SQLite cache dependency to your project:
+
+```kotlin
+// build.gradle.kts
+dependencies {
+    implementation("com.apollographql.cache:normalized-cache-sqlite:$version")
+}
+```
+
+---
+
+## Platform support
+
+`SqlNormalizedCacheFactory` uses [SQLDelight](https://cashapp.github.io/sqldelight/) under the hood and is available on:
+
+- **Android** (via `AndroidSqliteDriver`)
+- **JVM** (via `JdbcSqliteDriver`)
+- **iOS, macOS, tvOS, watchOS** (via the native SQLite driver)
+- **Linux** (via the native SQLite driver)
+
+JavaScript/Wasm targets accept the `name` parameter but it has no effect in those environments.
+
+---
+
+## Thread blocking note
+
+`SqlNormalizedCache` methods are `suspend` functions, but on Android the underlying `AndroidSqliteDriver` performs **synchronous, blocking disk I/O**. Never call cache methods from the main thread. Wrap them in `withContext(Dispatchers.IO)`:
+
+```kotlin
+val response = withContext(Dispatchers.IO) {
+    apolloStore.readOperation(MyQuery())
+}
+```
+
+---
+
+## Factory constructors
+
+### Common (all platforms)
+
+```kotlin
+expect fun SqlNormalizedCacheFactory(name: String? = "apollo.db"): NormalizedCacheFactory
+```
+
+The simplest way to create a persistent cache. The database file is placed in a platform-specific location:
+
+| Platform | Location |
+|---|---|
+| Android | `Context.getCacheDir()/apollo.db` (falls back to the database directory if a previous database exists there) |
+| macOS | `Application Support/databases/apollo.db` |
+| JVM | `~/.apollo/apollo.db` |
+| JS/Wasm | Argument unused |
+
+Pass `name = null` to create an **in-memory** database that is lost when the process exits.
+
+<ParamField path="name" type="String (nullable)" default="apollo.db">
+  Database file name, an absolute file path, or `null` for an in-memory database.
+</ParamField>
+
+---
+
+### With a custom SqlDriver
+
+```kotlin
+fun SqlNormalizedCacheFactory(driver: SqlDriver): NormalizedCacheFactory
+fun SqlNormalizedCacheFactory(driver: SqlDriver, name: String?): NormalizedCacheFactory
+```
+
+Use these when you need full control over the `SqlDriver` configuration. Both overloads wrap the driver in a `SqlNormalizedCache` directly.
+
+<ParamField path="driver" type="SqlDriver" required>
+  A pre-configured SQLDelight `SqlDriver` instance.
+</ParamField>
+
+<ParamField path="name" type="String (nullable)" default="apollo.db">
+  Logical database name passed to the internal `RecordDatabase`. Used for identification purposes; does not affect the driver's file path.
+</ParamField>
+
+---
+
+### Android-specific
+
+```kotlin
+fun SqlNormalizedCacheFactory(
+    context: Context,
+    name: String? = "apollo.db",
+    factory: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+    configure: ((SupportSQLiteDatabase) -> Unit)? = null,
+    useNoBackupDirectory: Boolean = false,
+    windowSizeBytes: Long? = 4 * 1024 * 1024,
+): NormalizedCacheFactory
+```
+
+Android-only overload that provides access to Android-specific SQLite options.
+
+<ParamField path="context" type="Context" required>
+  Android `Context` used to resolve the cache directory. The application context is used internally to avoid leaks.
+</ParamField>
+
+<ParamField path="name" type="String (nullable)" default="apollo.db">
+  Database file name relative to `getCacheDir()`, an absolute path, or `null` for an in-memory database. If a file with the same name already exists in the legacy database directory (`getDatabasePath()`), that file is used instead for backwards compatibility.
+</ParamField>
+
+<ParamField path="factory" type="SupportSQLiteOpenHelper.Factory" default="FrameworkSQLiteOpenHelperFactory()">
+  Factory used to create the `SupportSQLiteOpenHelper`. Override to use a custom SQLite implementation such as SQLCipher for encrypted databases.
+</ParamField>
+
+<ParamField path="configure" type="((SupportSQLiteDatabase) -> Unit) (nullable)" default="null">
+  Optional callback invoked when the database connection is configured. Use this to enable write-ahead logging (`db.enableWriteAheadLogging()`) or foreign key support. Must not modify the database schema.
+</ParamField>
+
+<ParamField path="useNoBackupDirectory" type="Boolean" default="false">
+  When `true`, the database is stored in the no-backup directory (excluded from Android Auto Backup). Useful for caches that should not be restored across devices.
+</ParamField>
+
+<ParamField path="windowSizeBytes" type="Long (nullable)" default="4194304">
+  Cursor window size in bytes for Android 28+. Larger windows improve performance when reading many records at once. Pass `null` to use the system default (2 MiB on Android 28+).
+</ParamField>
+
+---
+
+### JVM-specific
+
+```kotlin
+// With a JDBC URL and properties
+fun SqlNormalizedCacheFactory(
+    url: String,
+    properties: Properties,
+): NormalizedCacheFactory
+
+// With a name and optional base directory
+fun SqlNormalizedCacheFactory(
+    name: String?,
+    baseDir: String?,
+): NormalizedCacheFactory
+```
+
+<ParamField path="url" type="String">
+  A JDBC connection URL in the form `jdbc:sqlite:path`. Use an empty path (`jdbc:sqlite:`) for an in-memory database.
+</ParamField>
+
+<ParamField path="properties" type="Properties">
+  JDBC connection properties forwarded to `JdbcSqliteDriver`.
+</ParamField>
+
+<ParamField path="name" type="String (nullable)">
+  Database file name, or `null` for in-memory. The file is placed in `baseDir`.
+</ParamField>
+
+<ParamField path="baseDir" type="String (nullable)">
+  Directory where the database file is stored. Relative paths are resolved from the current working directory. Created automatically if it does not exist. Defaults to `~/.apollo` when `null`.
+</ParamField>
+
+---
+
+## Database schema and storage format
+
+Records are serialized to a binary blob using a custom serializer (`RecordSerializer`) before being written to a single-table SQLite database. The schema is **not** JSON — it uses a compact binary format optimized for fast deserialization. The table stores one row per `Record`, keyed by the record's cache key string.
+
+The schema is managed by SQLDelight and is migrated automatically when the library version changes. Database corruption is detected at runtime; the corrupted database is deleted and recreated, and an exception is forwarded to `apolloExceptionHandler`.
+
+---
+
+## trim() support
+
+`SqlNormalizedCache` is the only built-in backend that implements `trim()`. When `trim()` is called and the database size exceeds `maxSizeBytes`, it removes the oldest `(count * trimFactor)` records ordered by their last-updated date, then runs `VACUUM` to reclaim disk space.
+
+```kotlin
+// Called via ApolloStore
+apolloStore.trim(maxSizeBytes = 50 * 1024 * 1024, trimFactor = 0.2f)
+```
+
+`MemoryCache.trim()` delegates to its `nextCache`. If `SqlNormalizedCache` is in the chain it will perform the trim; if there is no next cache, `-1` is returned.
+
+---
+
+## Chaining with MemoryCache
+
+For best performance in production, chain a `MemoryCacheFactory` in front of `SqlNormalizedCacheFactory`:
+
+```kotlin
+val cacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+    .chain(SqlNormalizedCacheFactory("apollo.db"))
+```
+
+Reads check memory first. On a miss the record is loaded from SQLite and promoted to memory. Writes are applied to both layers in order; the memory layer skips re-merging when propagating to SQLite by setting the `SKIP_MERGE` header.
+
+---
+
+## Example: Android setup
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .normalizedCache(
+        normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+            .chain(SqlNormalizedCacheFactory(context, name = "myapp-cache.db")),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(fieldPolicies),
+    )
+    .build()
+```
+
+Remember to call `withContext(Dispatchers.IO)` when reading or writing the store directly outside of a normal Apollo operation:
+
+```kotlin
+withContext(Dispatchers.IO) {
+    apolloClient.apolloStore.clearAll()
+}
+```

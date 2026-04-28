@@ -1,0 +1,261 @@
+---
+title: "Cache backends: memory and SQLite for Apollo Kotlin"
+description: "Compare the in-memory LRU and persistent SQLite Apollo Kotlin cache backends. Configure, chain, and manage MemoryCache and SqlNormalizedCache."
+---
+
+Apollo Kotlin's normalized cache ships two storage backends: an **in-memory LRU cache** for fast, ephemeral storage and a **SQLite-backed cache** for durable, cross-session persistence. Each backend implements the same `NormalizedCache` interface, so you can swap them or chain them together without changing any query code.
+
+## Choosing a backend
+
+| | `MemoryCache` | `SqlNormalizedCache` |
+|---|---|---|
+| Persistence | No — lost on process restart | Yes — survives restarts |
+| Speed (write) | ~800 ms per large dataset | ~1500–1800 ms per large dataset |
+| Speed (read) | ~490–530 ms per large dataset | ~830–850 ms per large dataset |
+| Platforms | All (JVM, Android, iOS, JS) | Android, iOS, JVM, JS/Wasm |
+| Eviction | LRU by byte size | Oldest-first trim by updated date |
+
+<Info>
+  Benchmarks above are indicative figures from a Samsung Galaxy S8 (2017) using v1.0.0-beta.1 with a ~6 000-record nested query and a 10 000-item flat list query. Your results will vary by device and data shape.
+</Info>
+
+## Memory cache
+
+`MemoryCacheFactory` creates an in-process LRU cache that holds records until the process ends or the least-recently-used entries are evicted to stay within the byte budget.
+
+```kotlin
+// Unlimited size (default — Int.MAX_VALUE bytes)
+val factory = MemoryCacheFactory()
+
+// Capped at 10 MiB
+val factory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+
+// Entries expire after 5 minutes even if the LRU budget is not exceeded
+val factory = MemoryCacheFactory(
+    maxSizeBytes = 10 * 1024 * 1024,
+    expireAfterMillis = 5 * 60 * 1000L,
+)
+```
+
+### Parameters
+
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `maxSizeBytes` | `Int` | `Int.MAX_VALUE` | Maximum total byte size of all records. Oldest LRU entries are evicted when this limit is reached. |
+| `expireAfterMillis` | `Long` | `-1` (disabled) | Duration in milliseconds after which a cache entry is considered expired. Expired entries are removed on the next read of that key, not proactively in the background. |
+
+<Note>
+  Expired entries are only removed from `MemoryCache` on a cache miss (during `loadRecord`). There is no background garbage collector running.
+</Note>
+
+## SQLite cache
+
+`SqlNormalizedCacheFactory` creates a persistent cache backed by SQLite via SQLDelight. Records survive process restarts, making it the right choice whenever you need offline support or want to avoid cold-start network requests.
+
+Add the dependency:
+
+```kotlin
+// build.gradle.kts
+dependencies {
+    implementation("com.apollographql.cache:normalized-cache-sqlite:<version>")
+}
+```
+
+### Platform-specific constructors
+
+<Tabs>
+  <Tab title="Android">
+    On Android, the factory is constructed by name. The database is stored in the app's cache directory (`Context.getCacheDir()`). Pass `null` for an in-memory SQLite database.
+
+    ```kotlin
+    // Named file in cache dir (default: "apollo.db")
+    val factory = SqlNormalizedCacheFactory()
+
+    // Custom file name
+    val factory = SqlNormalizedCacheFactory(name = "my-cache.db")
+
+    // In-memory SQLite (lost on restart, useful for tests)
+    val factory = SqlNormalizedCacheFactory(name = null)
+
+    // Full control over the Android driver
+    val factory = SqlNormalizedCacheFactory(
+        context = applicationContext,
+        name = "apollo.db",
+        useNoBackupDirectory = true,
+    )
+    ```
+  </Tab>
+  <Tab title="iOS / Apple">
+    On Apple platforms the default path is `Application Support/databases/apollo.db`.
+
+    ```kotlin
+    val factory = SqlNormalizedCacheFactory()               // "apollo.db"
+    val factory = SqlNormalizedCacheFactory(name = "my.db")
+    val factory = SqlNormalizedCacheFactory(name = null)    // in-memory
+    ```
+  </Tab>
+  <Tab title="JVM">
+    On the JVM the database is stored under `~/.apollo/` by default. You can pass a custom base directory or a full JDBC URL.
+
+    ```kotlin
+    // Default: ~/.apollo/apollo.db
+    val factory = SqlNormalizedCacheFactory()
+
+    // Custom base directory
+    val factory = SqlNormalizedCacheFactory(name = "apollo.db", baseDir = "/var/cache")
+
+    // Full JDBC URL
+    val factory = SqlNormalizedCacheFactory(
+        url = "jdbc:sqlite:/tmp/apollo.db",
+        properties = Properties(),
+    )
+    ```
+  </Tab>
+</Tabs>
+
+## Chaining memory + SQLite
+
+The most common production setup chains the memory cache in front of the SQLite cache. Reads hit the faster in-memory layer first; on a miss the SQL layer is consulted and the result is promoted to memory for subsequent reads. Writes propagate from the memory layer down to SQL automatically.
+
+```kotlin
+val factory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+    .chain(SqlNormalizedCacheFactory())
+```
+
+Pass the chained factory to `normalizedCache()` or the generated `cache()` extension as usual.
+
+## Attaching the cache to `ApolloClient`
+
+Use the `normalizedCache()` extension on `ApolloClient.Builder` to wire a cache factory to the client. It constructs a `CacheManager` internally and installs the cache interceptor.
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .normalizedCache(
+        normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+            .chain(SqlNormalizedCacheFactory()),
+        cacheKeyGenerator = TypePolicyCacheKeyGenerator(Cache.typePolicies),
+        cacheResolver = FieldPolicyCacheResolver(Cache.fieldPolicies),
+    )
+    .build()
+```
+
+If you are using the compiler plugin, the generated `cache()` extension is a convenient shorthand that wires all policy maps automatically:
+
+```kotlin
+val apolloClient = ApolloClient.Builder()
+    .serverUrl("https://example.com/graphql")
+    .cache(
+        normalizedCacheFactory = MemoryCacheFactory(maxSizeBytes = 10 * 1024 * 1024)
+            .chain(SqlNormalizedCacheFactory()),
+    )
+    .build()
+```
+
+### `writeToCacheAsynchronously`
+
+By default, network responses are written to the cache before the `ApolloResponse` is emitted, adding a small delay. Set `writeToCacheAsynchronously = true` to write in the background and display results faster:
+
+```kotlin
+.normalizedCache(
+    normalizedCacheFactory = factory,
+    cacheKeyGenerator = ...,
+    cacheResolver = ...,
+    writeToCacheAsynchronously = true,
+)
+```
+
+## `CacheManager`
+
+`CacheManager` is the high-level interface through which the Apollo client reads and writes the normalized cache. `normalizedCache()` constructs one for you, but you can also create it directly for advanced use cases such as pre-populating the cache or writing from outside of an Apollo operation.
+
+```kotlin
+val cacheManager = CacheManager(
+    normalizedCacheFactory = MemoryCacheFactory(),
+    cacheKeyGenerator = TypePolicyCacheKeyGenerator(Cache.typePolicies),
+    cacheResolver = FieldPolicyCacheResolver(Cache.fieldPolicies),
+)
+```
+
+### Key `CacheManager` operations
+
+```kotlin
+// Read an operation from the cache
+val response = cacheManager.readOperation(MyQuery())
+
+// Write data to the cache and notify watchers
+cacheManager.writeOperation(
+    operation = MyQuery(),
+    data = myData,
+    publish = true,
+)
+
+// Remove a single record (and its referenced records if cascade = true)
+cacheManager.remove(CacheKey("User:42"), cascade = true)
+
+// Clear all records
+cacheManager.clearAll(publish = true)
+
+// Trim to a maximum size (SQL cache only; returns new size or -1)
+cacheManager.trim(maxSizeBytes = 5 * 1024 * 1024)
+
+// Direct cache access for custom operations
+cacheManager.accessCache { normalizedCache ->
+    normalizedCache.loadRecord(CacheKey("User:42"), CacheHeaders.NONE)
+}
+```
+
+`CacheManager` also exposes a `changedKeys` `SharedFlow<Set<String>>` that emits the field keys changed after each write — this is how `watch()` knows when to re-read the cache.
+
+<Note>
+  Cache operations may **block** the thread on some platforms (for example, SQLite on Android accesses the disk synchronously). Wrap calls in `withContext(Dispatchers.IO)` when calling from the main thread.
+</Note>
+
+## `NormalizedCache` interface
+
+Both `MemoryCache` and `SqlNormalizedCache` implement `NormalizedCache`, which in turn extends `ReadOnlyNormalizedCache`. The key methods are:
+
+```kotlin
+interface ReadOnlyNormalizedCache {
+    suspend fun loadRecord(key: CacheKey, cacheHeaders: CacheHeaders): Record?
+    suspend fun loadRecords(keys: Collection<CacheKey>, cacheHeaders: CacheHeaders): Collection<Record>
+    suspend fun loadAllRecords(): Flow<Record>
+    suspend fun size(): Long          // total bytes, or -1 if unsupported
+    val nextCache: ReadOnlyNormalizedCache?  // next cache in the chain
+}
+
+interface NormalizedCache : ReadOnlyNormalizedCache {
+    suspend fun merge(record: Record, cacheHeaders: CacheHeaders, recordMerger: RecordMerger): Set<String>
+    suspend fun merge(records: Collection<Record>, cacheHeaders: CacheHeaders, recordMerger: RecordMerger): Set<String>
+    suspend fun clearAll()
+    suspend fun remove(cacheKey: CacheKey, cascade: Boolean): Boolean
+    suspend fun remove(cacheKeys: Collection<CacheKey>, cascade: Boolean): Int
+    suspend fun trim(maxSizeBytes: Long, trimFactor: Float = 0.1f): Long
+}
+```
+
+`merge()` returns the set of changed field keys, which is used by the watcher system to decide which active queries need to re-run. `trim()` removes the oldest records (by `updatedDate`) until the cache is below `maxSizeBytes`; it returns `-1` for `MemoryCache` when it is not the last cache in a chain.
+
+## Performance characteristics
+
+These benchmarks were measured on a Samsung Galaxy S8 (2017) with v1.0.0-beta.1:
+
+### Cache writes
+
+| Backend | Query type | Duration |
+|---|---|---|
+| Memory | Nested (~6 000 records) | ~800 ms |
+| Memory | Large list (10 000 items) | ~800 ms |
+| SQL | Nested (~6 000 records) | ~1 500 ms |
+| SQL | Large list (10 000 items) | ~1 800 ms |
+
+### Cache reads
+
+| Backend | Query type | Duration |
+|---|---|---|
+| Memory | Nested (~6 000 records) | ~530 ms |
+| Memory | Large list (10 000 items) | ~490 ms |
+| SQL | Nested (~6 000 records) | ~830 ms |
+| SQL | Large list (10 000 items) | ~850 ms |
+
+The memory cache is roughly 1.5–2× faster than SQLite for both reads and writes. For most applications the chained `MemoryCache + SqlNormalizedCache` setup gives the best of both: in-memory speed on warm reads with durable persistence across restarts.

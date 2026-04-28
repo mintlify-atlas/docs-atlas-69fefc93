@@ -1,0 +1,280 @@
+---
+title: "Apollo Kotlin Normalized Cache version history"
+description: "Release history for Apollo Kotlin Normalized Cache, published under com.apollographql.cache on Maven Central. Generally available since v1.0.0 in March 2026."
+---
+
+The Apollo Kotlin Normalized Cache library is versioned and released independently from the Apollo Kotlin main repository. All artifacts are published to Maven Central under the `com.apollographql.cache` group. Stable releases follow semantic versioning; pre-release builds use the `-alpha`, `-beta`, and `-rc` suffixes.
+
+<Note>
+**v1.0.0 is Generally Available.** The API is stable and the library is recommended for production use. See the [migration guide](/reference/migration-guide) to upgrade from the version bundled in the Apollo Kotlin main repository.
+</Note>
+
+## v1.0.1
+_2026-03-24_
+
+Maintenance release that fixes one bug and adds a new KMP target.
+
+This version also bumps KGP to 2.2. This is transparent for Android and JVM consumers, but native, JS, and Wasm consumers must also use KGP 2.2 or later.
+
+- **Fix:** Crash on `OptimisticNormalizedCache$RecordJournal.removePatch` ([#330](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/330))
+- Add `watchosDeviceArm64` target ([#262](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/262))
+
+## v1.0.0
+_2026-03-04_
+
+**The new Normalized Cache is now Generally Available.**
+
+Other than the name, this release is identical to `v1.0.0-rc.2`.
+
+- [Documentation](https://apollographql.github.io/apollo-kotlin-normalized-cache/welcome.html)
+- [Migration guide](https://apollographql.github.io/apollo-kotlin-normalized-cache/migration-guide.html)
+
+<AccordionGroup>
+
+<Accordion title="v1.0.0-rc.2 — 2026-02-26">
+
+- **Fix:** Fail fast when a key argument has no value ([#312](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/312))
+- **Fix:** Don't crash in `listItemsInParent` when list size does not match key args size ([#314](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/314))
+
+</Accordion>
+
+<Accordion title="v1.0.0-rc.1 — 2026-02-19">
+
+- **Fix:** Pagination: don't crash when a `Connection` is `null` ([#310](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/310))
+
+</Accordion>
+
+<Accordion title="v1.0.0-rc.0 — 2026-02-16">
+
+**First Release Candidate.** The API is expected to be stable.
+
+Other than the name, this release is identical to `v1.0.0-beta.6`.
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.6 — 2026-02-06">
+
+- **Fix:** Don't throw for error fields that are not selected ([#298](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/298))
+- **Fix:** Pass `customScalarAdapters` to `withErrors` in `removeData` ([#297](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/297))
+- Treat downgrades as corruption ([#300](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/300))
+- Rename `throwOnCacheMiss` → `cacheMissesAsException` and `serverErrorsAsCacheMisses` → `serverErrorsAsException` ([#303](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/303))
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.5 — 2026-01-29">
+
+- **Fix:** Surface staleness in `CacheInfo` when `throwOnCacheMiss` is `true` ([#294](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/294))
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.4 — 2026-01-23">
+
+<Warning>
+This release changes the SQL database schema, which clears all cached data. Cache misses are expected until the cache is repopulated after upgrading from the previous beta. See [#289](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/289) for details.
+</Warning>
+
+- Do not call `processErrors` if `throwOnCacheMiss` and `serverErrorsAsCacheMisses` are both `true` ([#288](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/288))
+- Remove `WITHOUT ROWID` ([#289](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/289))
+- Fix init/close ([#291](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/291))
+- Bypass empty operations ([#292](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/292))
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.3 — 2026-01-16">
+
+<Warning>
+This release changes the SQL database schema, which clears all cached data. This was necessary to fix the long-standing `SQLiteBlobTooBigException` [issue](https://github.com/apollographql/apollo-kotlin-normalized-cache/issues/121).
+</Warning>
+
+- Make records chunked if they exceed 1 MiB ([#286](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/286))
+- Add `ReadOnlyNormalizedCache.nextCache` and `ReadOnlyNormalizedCache.size()` ([#280](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/280))
+- Add `loadAllRecords` ([#283](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/283))
+- Add `onError` (experimental) ([#284](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/284))
+- Catch `Throwable` rather than `Exception` in the SQL cache ([#287](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/287))
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.2">
+
+The artifact was published with the wrong version name. Do not use this version.
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.1 — 2025-12-09">
+
+- Pagination: incoming pages that cannot be merged with existing data are now ignored instead of replacing it ([#278](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/278)). Incoming pages without a `before` or `after` argument are still treated as a reset signal and will replace existing data.
+- Add support for the `@embedded` directive. Prefer this over `@typePolicy(embeddedFields: "...")` going forward ([#273](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/273)).
+- Fix sample code demonstrating how to migrate data from the legacy cache ([#274](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/274)).
+
+</Accordion>
+
+<Accordion title="v1.0.0-beta.0 — 2025-11-26">
+
+- Add a `publish` argument to `CacheManager`/`ApolloStore` write operations ([#265](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/265))
+- Add `ReadOnlyNormalizedCache.sizeOfRecord` ([#118](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/118))
+- Disallow the same database file name from being opened multiple times simultaneously ([#139](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/139))
+- Use a mutex in `MemoryCache` even when there is no `nextCache` ([#259](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/259))
+- Default to a 4 MiB cursor window size ([#268](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/268))
+- Add some pagination validation ([#261](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/261))
+- Don't crash when encountering unknown fields ([#258](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/258))
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.8 — 2025-11-06">
+
+- Database files are now stored in the `cache` directory by default on Android ([#164](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/164)). If a cache exists in the previous location it will continue to be used, so no data is lost on upgrade.
+- `FieldPolicyCacheResolver` now uses the `fieldPolicies` passed to its constructor instead of information from `CompiledField` ([#250](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/250)). If you were calling `FieldPolicyCacheResolver()` directly, pass `Cache.fieldPolicies` to the constructor.
+- Rename `IdCacheKeyResolver` → `IdCacheResolver`; list ID and single ID arguments are now in the same list ([#250](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/250)).
+- Introduce `KeyArgumentsCacheResolver` for programmatically providing key arguments when `@fieldPolicy` is not suitable ([#250](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/250)).
+- Un-deprecate `FetchPolicy.CacheAndNetwork` ([#253](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/253)).
+- Treat parse errors from the cache as cache misses ([#255](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/255)).
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.7 — 2025-10-14">
+
+- Pagination API tweaks ([#230](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/230)):
+  - Configuring connection fields with `@typePolicy(connectionFields: "...")` is deprecated. Apply `@connection` to the connection types instead.
+  - Configuring pagination arguments with `@fieldPolicy(forField: "...", paginationArgs: "...")` is deprecated. Configure a `FieldKeyGenerator` on your cache instead.
+  - The API of `EmbeddedFieldsProvider` has been updated to be called field by field rather than by type.
+- `@typePolicy` and `@fieldPolicy` are now in the `cache` specification ([#231](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/231)). After a deprecation period they will be removed from the `kotlin_labs` specification.
+
+```graphql
+extend schema
+  @link(url: "https://specs.apollo.dev/kotlin_labs/v0.5")
+  @link(url: "https://specs.apollo.dev/cache/v0.3", import: ["@typePolicy", "@fieldPolicy"])
+```
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.6 — 2025-08-21">
+
+- Rename `allowCachedErrors` → `serverErrorsAsCacheMisses` and `allowCachePartialResults` → `throwOnCacheMiss` ([#214](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/214))
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.5 — 2025-08-04">
+
+- Add `allowCachedPartialResults()` and `allowCachedErrors()` ([#205](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/205)). These flags control whether partial results and errors are returned from the cache; both default to `false`.
+- Return existing cached values (including errors) in `FieldPolicyCacheResolver` ([#198](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/198)).
+- The compiler plugin's package name argument has been renamed to `com.apollographql.cache.packageName` (was `packageName`) to avoid collisions with other plugins ([#207](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/207)). Using `packageName` still works but is deprecated.
+- The `cache()` extension now stores received dates when max ages are configured ([#199](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/199)).
+- Expose metadata in `cacheDumpProvider` ([#200](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/200)).
+- Deprecate `FetchPolicy.CacheAndNetwork` ([#205](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/205)).
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.4 — 2025-06-30">
+
+- Add browser JS support to `normalized-cache-sqlite` ([#177](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/177)). With this change, `NormalizedCache`/`CacheManager`/`ApolloStore` APIs are now `suspend`.
+- Add `ApolloClient.Builder.cache()` extension generation ([#181](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/181)).
+- Add ability to control the clock used for received and expiration dates, useful for tests ([#189](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/189)).
+- **Breaking:** Disable optimistic updates by default ([#190](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/190)). Pass `enableOptimisticUpdates = true` to `normalizedCache()` to opt in.
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.3 — 2025-06-06">
+
+Apollo Kotlin **4.3.0 or later** is now required. This ensures the cache compiler plugin can be used alongside other compiler plugins.
+
+- Update Apollo compiler plugin to the 4.3 API ([#169](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/169))
+- Make deprecations less noisy ([#163](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/163))
+- Don't assume presence of `keyFields` on `@typePolicy` ([#162](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/162))
+- Bump SQLDelight to 2.1.0 ([#167](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/167))
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.2 — 2025-05-20">
+
+- Cache key computation when multiple key fields are used has changed to avoid potential collisions. This may cause cache misses after upgrading ([#80](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/80)).
+- Make SQL cache more robust ([#152](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/152)).
+- Support simple list cases in `FieldPolicyCacheResolver` ([#142](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/142)).
+- Fragments selecting key fields are now automatically added for union members and interface possible types by the compiler plugin ([#141](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/141)).
+- Introduce `CacheKey.Scope` ([#102](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/102)).
+
+</Accordion>
+
+<Accordion title="v1.0.0-alpha.1 — 2025-04-28">
+
+- Rename `ApolloStore` → `CacheManager` and `SimpleApolloStore` → `ApolloStore` ([#134](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/134)).
+- Revert the `ApolloClient.apolloStore` deprecation — keeping the original name makes more sense after the above rename ([#134](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/134)).
+- Add `ApolloStore.removeOperation()` and `ApolloStore.removeFragment()` ([#135](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/135)).
+
+</Accordion>
+
+</AccordionGroup>
+
+## Earlier releases (v0.x)
+
+<AccordionGroup>
+
+<Accordion title="v0.0.9 — 2025-04-09">
+
+- Removed "incubating" from the repository and artifact names. Artifacts are now:
+  - `com.apollographql.cache:normalized-cache` (memory cache)
+  - `com.apollographql.cache:normalized-cache-sqlite` (SQL cache)
+- Records are now rooted per operation type (`QUERY_ROOT`, `MUTATION_ROOT`, `SUBSCRIPTION_ROOT`) ([#109](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/109)).
+- `ApolloClient.apolloStore` is deprecated in favor of `ApolloClient.store` for consistency ([#127](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/127)).
+- `ApolloClient.apolloStore` now returns a `SimpleApolloStore`, a wrapper that does not require passing `CustomScalarAdapters` to read/write methods ([#123](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/123)).
+
+</Accordion>
+
+<Accordion title="v0.0.8 — 2025-03-28">
+
+- Storage binary format changed to be more compact.
+- Add `ApolloStore.trim()` to remove old data from the cache.
+- `CacheKey` is now used instead of `String` in more APIs for consistency.
+- `ApolloCacheHeaders.EVICT_AFTER_READ` is removed. Use `ApolloStore.remove()` instead.
+- `NormalizedCache.remove(pattern: String)` is removed.
+
+</Accordion>
+
+<Accordion title="v0.0.7 — 2025-03-03">
+
+- Store errors in the cache and remove `storePartialResponses()` ([#96](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/96)).
+
+</Accordion>
+
+<Accordion title="v0.0.6 — 2025-02-11">
+
+- Add `ApolloStore.ALL_KEYS` to notify all watchers ([#87](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/87)).
+- Support partial responses from the cache ([#57](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/57)).
+
+</Accordion>
+
+<Accordion title="v0.0.5 — 2024-12-18">
+
+- Add garbage collection support.
+
+</Accordion>
+
+<Accordion title="v0.0.4 — 2024-11-07">
+
+- Add expiration support.
+- Compatibility with the IntelliJ plugin cache viewer ([#42](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/42)).
+- `MemoryCacheFactory` and `MemoryCache` are now in the `com.apollographql.cache.normalized.memory` package for consistency.
+- Remove deprecated symbols.
+- Add `IdCacheKeyGenerator` and `IdCacheKeyResolver` ([#41](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/41)).
+- Add `ApolloStore.writeOptimisticUpdates` API for fragments ([#55](https://github.com/apollographql/apollo-kotlin-normalized-cache/pull/55)).
+
+</Accordion>
+
+<Accordion title="v0.0.3 — 2024-09-20">
+
+- `ApolloResolver` API tweaks: `resolveField()` now takes a `ResolverContext`.
+
+</Accordion>
+
+<Accordion title="v0.0.2 — 2024-07-08">
+
+- Update to Apollo Kotlin 4.0.0-rc.1.
+
+</Accordion>
+
+<Accordion title="v0.0.1 — 2024-06-20">
+
+Initial release.
+
+</Accordion>
+
+</AccordionGroup>

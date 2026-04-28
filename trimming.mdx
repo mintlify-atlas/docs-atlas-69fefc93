@@ -1,0 +1,121 @@
+---
+title: "Trimming, clearing, and removing cache records"
+description: "Clear, remove, or size-limit the normalized cache using clearAll, remove, removeOperation, removeFragment, and the SQL-backed trim API."
+---
+
+Without expiration or garbage collection, the normalized cache grows indefinitely as your app fetches more data. The library provides several APIs to reclaim space — from wiping everything to removing a single record or automatically trimming by byte size.
+
+## Clearing the entire cache
+
+`ApolloStore.clearAll()` removes every record from the cache. Pass `publish = true` to notify any active watchers that all data has changed:
+
+```kotlin
+// Clear and notify watchers
+apolloClient.apolloStore.clearAll(publish = true)
+
+// Clear without notifying watchers
+val success: Boolean = apolloClient.apolloStore.clearAll(publish = false)
+```
+
+Use `clearAll()` when you want a clean slate — for example, after a user logs out.
+
+## Removing specific records
+
+### Single record
+
+`ApolloStore.remove(cacheKey, cascade)` removes one record by its cache key. When `cascade = true` (the default), any records referenced by the removed record are also removed recursively:
+
+```kotlin
+// Remove a record and everything it references
+apolloClient.apolloStore.remove(CacheKey("user:42"), cascade = true)
+
+// Remove only this record; leave referenced records in place
+apolloClient.apolloStore.remove(CacheKey("user:42"), cascade = false)
+```
+
+The function returns `true` if the record was successfully removed, `false` otherwise.
+
+### Batch removal
+
+`ApolloStore.remove(cacheKeys, cascade)` is an optimised variant that removes multiple records in a single cache operation. This is more efficient than calling `remove()` in a loop for caches that can batch writes:
+
+```kotlin
+val keys = listOf(CacheKey("user:1"), CacheKey("user:2"), CacheKey("user:3"))
+val removedCount: Int = apolloClient.apolloStore.remove(keys, cascade = true)
+```
+
+After calling `remove()`, publish `CacheManager.ALL_KEYS` to notify any watchers:
+
+```kotlin
+apolloClient.apolloStore.publish(CacheManager.ALL_KEYS)
+```
+
+## Removing records for an operation
+
+`ApolloStore.removeOperation()` is an extension function that removes the fields and records that correspond to a specific operation's data. This is useful when you know the response shape but want to evict that data from the cache without clearing everything:
+
+```kotlin
+val keysRemoved: Set<String> = apolloClient.apolloStore.removeOperation(
+    operation = UsersQuery(),
+    data = cachedData,         // the previously-read data
+    publish = true,
+)
+```
+
+The function normalizes `data` against the cache exactly as a write would, then removes those fields and records.
+
+## Removing records for a fragment
+
+`ApolloStore.removeFragment()` works the same way as `removeOperation()` but for a fragment rooted at a specific cache key:
+
+```kotlin
+val keysRemoved: Set<String> = apolloClient.apolloStore.removeFragment(
+    fragment = UserFragment(),
+    cacheKey = CacheKey("user:42"),
+    data = cachedFragmentData,
+    publish = true,
+)
+```
+
+## Automatic size-based trimming
+
+`ApolloStore.trim(maxSizeBytes, trimFactor)` checks the current size of the cache and, if it exceeds `maxSizeBytes`, removes the oldest records (by their last-updated date) until the cache is reduced by `trimFactor` (default 10%):
+
+```kotlin
+// Trim if the cache exceeds 50 MB, removing 10% of the oldest records
+val sizeAfter: Long = apolloClient.apolloStore.trim(
+    maxSizeBytes = 50L * 1024 * 1024,
+    trimFactor = 0.1f,
+)
+
+if (sizeAfter == -1L) {
+    // trim() is not supported by this cache implementation
+}
+```
+
+<Note>
+`trim()` is currently only supported by the SQL cache (`SqlNormalizedCacheFactory`). It returns `-1` for unsupported implementations, such as the in-memory cache.
+</Note>
+
+Call `trim()` at logical checkpoints — for example, when the app moves to the background or before a large fetch — to prevent unbounded disk growth:
+
+```kotlin
+appScope.launch {
+    apolloClient.apolloStore.trim(
+        maxSizeBytes = 100L * 1024 * 1024, // 100 MB ceiling
+        trimFactor = 0.2f,                 // remove 20% when over limit
+    )
+}
+```
+
+## Choosing the right approach
+
+| Scenario | Recommended API |
+|---|---|
+| User logs out or you need a clean slate | `clearAll()` |
+| Remove one known object | `remove(cacheKey)` |
+| Remove multiple known objects efficiently | `remove(cacheKeys)` |
+| Remove all data for a query you ran | `removeOperation()` |
+| Remove all data for a fragment | `removeFragment()` |
+| Prevent unbounded disk growth (SQL only) | `trim(maxSizeBytes)` |
+| Remove expired or orphaned data | [Garbage collection](/garbage-collection) |
